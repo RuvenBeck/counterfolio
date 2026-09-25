@@ -1,0 +1,11 @@
+node_modules/
+out/
+release/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+data/
+counterfolio-packaged-preview.png
+*.tsbuildinfo

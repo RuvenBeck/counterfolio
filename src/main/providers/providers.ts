@@ -1,0 +1,101 @@
+import type { PriceProvider, PriceQuoteResult, PriceRequest } from '@/core/pricing';
+import type { SecretStore } from '@/main/security/secretStore';
+
+export class FxService {
+  private cache = new Map<string, { rate: number; expires: number }>();
+  async rate(from: string, to: string) {
+    if (from === to) return 1;
+    const key = `${from}:${to}`; const cached = this.cache.get(key);
+    if (cached && cached.expires > Date.now()) return cached.rate;
+    const response = await fetch(`https://api.frankfurter.dev/v1/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error(`FX request failed (${response.status})`);
+    const body = await response.json() as { rates: Record<string, number> }; const rate = body.rates[to];
+    if (!rate) throw new Error(`Missing FX rate ${from}/${to}`);
+    this.cache.set(key, { rate, expires: Date.now() + 6 * 60 * 60 * 1000 }); return rate;
+  }
+}
+
+export class SteamPriceProvider implements PriceProvider {
+  readonly id = 'steam';
+  readonly capabilities = { current: true, historical: false, instancePricing: false };
+  constructor(private readonly fx: FxService) {}
+  async getCurrentQuotes(request: PriceRequest) {
+    const results: PriceQuoteResult[] = [];
+    for (const marketHashName of request.marketHashNames.slice(0, 50)) {
+      const url = new URL('https://steamcommunity.com/market/priceoverview/');
+      url.searchParams.set('appid', '730'); url.searchParams.set('currency', '3'); url.searchParams.set('market_hash_name', marketHashName);
+      const response = await fetch(url, { headers: { 'User-Agent': 'Counterfolio/0.1' }, signal: AbortSignal.timeout(15_000) });
+      if (response.status === 429) break;
+      if (response.ok) {
+        const body = await response.json() as { success: boolean; lowest_price?: string; median_price?: string };
+        const originalPriceMinor = parsePrice(body.lowest_price ?? body.median_price ?? '');
+        if (body.success && originalPriceMinor > 0) {
+          const rate = await this.fx.rate('EUR', request.currency);
+          results.push({ marketHashName, provider: this.id, priceMinor: Math.round(originalPriceMinor * rate), currency: request.currency,
+            originalPriceMinor, originalCurrency: 'EUR', fxRate: rate, observedAt: new Date().toISOString(), quality: 'live', metadata: body });
+        }
+      }
+      await delay(1250);
+    }
+    return results;
+  }
+  async getHistoricalQuotes() { return []; }
+}
+
+export class CsfloatPriceProvider implements PriceProvider {
+  readonly id = 'csfloat'; readonly capabilities = { current: true, historical: false, instancePricing: true };
+  constructor(private readonly secrets: SecretStore, private readonly fx: FxService) {}
+  async getCurrentQuotes(request: PriceRequest) {
+    const key = this.secrets.get('provider:csfloat'); if (!key) return [];
+    const results: PriceQuoteResult[] = [];
+    for (const marketHashName of request.marketHashNames.slice(0, 50)) {
+      const url = new URL('https://csfloat.com/api/v1/listings'); url.searchParams.set('market_hash_name', marketHashName);
+      url.searchParams.set('limit', '10'); url.searchParams.set('sort_by', 'lowest_price'); url.searchParams.set('type', 'buy_now');
+      const response = await fetch(url, { headers: { Authorization: key }, signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) continue;
+      const body = await response.json() as Array<{ price: number }> | { data?: Array<{ price: number }> };
+      const rows = Array.isArray(body) ? body : body.data ?? []; const lowest = rows.map((row) => row.price).filter(Number.isFinite).sort((a, b) => a - b)[0];
+      if (lowest) {
+        const rate = await this.fx.rate('USD', request.currency);
+        results.push({ marketHashName, provider: this.id, priceMinor: Math.round(lowest * rate), currency: request.currency,
+          originalPriceMinor: lowest, originalCurrency: 'USD', fxRate: rate, observedAt: new Date().toISOString(), quality: 'live' });
+      }
+      await delay(350);
+    }
+    return results;
+  }
+  async getHistoricalQuotes() { return []; }
+}
+
+export class PriceEmpireProvider implements PriceProvider {
+  readonly id = 'priceempire'; readonly capabilities = { current: true, historical: false, instancePricing: false };
+  constructor(private readonly secrets: SecretStore, private readonly fx: FxService) {}
+  async getCurrentQuotes(request: PriceRequest) {
+    const key = this.secrets.get('provider:priceempire'); if (!key) return [];
+    const url = new URL('https://api.pricempire.com/v4/paid/items/prices');
+    url.searchParams.set('app_id', '730'); url.searchParams.set('sources', 'buff163,buff163_buy'); url.searchParams.set('currency', 'USD');
+    url.searchParams.set('avg', 'false'); url.searchParams.set('median', 'false'); url.searchParams.set('inflation_threshold', '-1');
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`PriceEmpire request failed (${response.status})`);
+    const raw = await response.json() as unknown; const rows = Array.isArray(raw) ? raw : ((raw as { data?: unknown[] }).data ?? []);
+    const wanted = new Set(request.marketHashNames); const rate = await this.fx.rate('USD', request.currency); const results: PriceQuoteResult[] = [];
+    for (const row of rows as Array<Record<string, unknown>>) {
+      const name = String(row.market_hash_name ?? ''); if (!wanted.has(name)) continue;
+      const prices = (row.prices ?? []) as Array<Record<string, unknown>>; const provider = prices.find((price) => price.provider_key === 'buff163');
+      if (!provider || provider.price == null) continue;
+      const originalPriceMinor = Math.round(Number(provider.price) * 100);
+      results.push({ marketHashName: name, provider: this.id, priceMinor: Math.round(originalPriceMinor * rate), currency: request.currency,
+        originalPriceMinor, originalCurrency: 'USD', fxRate: rate, observedAt: new Date().toISOString(), quality: 'live', metadata: { source: 'buff163' } });
+    }
+    return results;
+  }
+  async getHistoricalQuotes() { return []; }
+}
+
+function parsePrice(value: string) {
+  const match = value.match(/[\d.,]+/); if (!match) return 0;
+  const raw = match[0]; const decimal = raw.lastIndexOf(',') > raw.lastIndexOf('.') ? ',' : '.';
+  const normalized = raw.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
+  return Math.round(Number(normalized) * 100) || 0;
+}
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

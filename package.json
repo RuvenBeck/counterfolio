@@ -1,0 +1,86 @@
+{
+  "name": "cs2-inventory-tracker",
+  "version": "0.1.0-beta.1",
+  "description": "Local-first open-source CS2 inventory tracker and read-only trading suite",
+  "author": "Counterfolio contributors",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package:win": "npm run build && electron-builder --win nsis portable",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "dependencies": {
+    "@radix-ui/react-dialog": "latest",
+    "@radix-ui/react-tabs": "latest",
+    "better-sqlite3": "latest",
+    "cheerio": "latest",
+    "class-variance-authority": "latest",
+    "clsx": "latest",
+    "echarts": "latest",
+    "echarts-for-react": "latest",
+    "exceljs": "latest",
+    "globaloffensive": "latest",
+    "i18next": "latest",
+    "lucide-react": "latest",
+    "papaparse": "latest",
+    "qrcode.react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "react-i18next": "latest",
+    "steam-session": "latest",
+    "steam-user": "latest",
+    "tailwind-merge": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "latest",
+    "@testing-library/jest-dom": "latest",
+    "@testing-library/react": "latest",
+    "@types/better-sqlite3": "latest",
+    "@types/node": "latest",
+    "@types/papaparse": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@vitejs/plugin-react": "^5.1.4",
+    "electron": "latest",
+    "electron-builder": "latest",
+    "electron-vite": "latest",
+    "jsdom": "latest",
+    "tailwindcss": "latest",
+    "typescript": "latest",
+    "vite": "^7.3.6",
+    "vitest": "latest"
+  },
+  "overrides": {
+    "steam-appticket": "^2.0.1",
+    "adm-zip": "^0.6.0",
+    "uuid": "^11.1.1"
+  },
+  "build": {
+    "appId": "dev.counterfolio.desktop",
+    "productName": "Counterfolio",
+    "asar": true,
+    "files": ["out/**/*", "package.json", "LICENSE"],
+    "directories": { "output": "release" },
+    "win": {
+      "target": ["nsis", "portable"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Counterfolio-${version}-${arch}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Counterfolio-${version}-${arch}-Portable.${ext}"
+    }
+  }
+}
