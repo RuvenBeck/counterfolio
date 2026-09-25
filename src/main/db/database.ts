@@ -8,7 +8,7 @@ import type {
 } from '@/shared/types';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  language: 'de', currency: 'EUR', theme: 'dark', startWithWindows: false,
+  language: 'de', currency: 'EUR', startWithWindows: false,
   publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24,
   providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false,
   pricingCursor: null, pricingBatchSize: 25
@@ -376,7 +376,8 @@ export class AppDatabase {
       id: String(row.id), accountId: String(row.account_id), accountName: String(row.account_name), steamAssetId: row.steam_asset_id ? String(row.steam_asset_id) : undefined,
       marketHashName: String(row.market_hash_name), displayName: String(row.display_name), iconUrl: row.icon_url ? String(row.icon_url) : undefined,
       category: String(row.category), collection: row.collection_name ? String(row.collection_name) : undefined, rarity: row.rarity ? String(row.rarity) : undefined,
-      location: String(row.location_name ?? 'Steam Inventory'), quantity: Number(row.quantity), floatValue: row.float_value == null ? undefined : Number(row.float_value),
+      location: String(row.location_name ?? 'Steam Inventory'), quantity: Number(row.quantity), tradable: readTradable(row.provider_payload_json),
+      floatValue: row.float_value == null ? undefined : Number(row.float_value),
       paintSeed: row.paint_seed == null ? undefined : Number(row.paint_seed), tradableAfter: row.tradable_after ? String(row.tradable_after) : undefined,
       acquiredAt: row.acquired_at ? String(row.acquired_at) : undefined, acquisitionSource: String(row.acquisition_source), costBasisMinor: Number(row.cost_basis_minor),
       fairValueAtAcquisitionMinor: Number(row.acquisition_fair_value_minor), currentValueMinor: Number(row.price_minor ?? row.acquisition_fair_value_minor ?? row.cost_basis_minor),
@@ -620,6 +621,17 @@ function inferCategory(name: string) {
   if (/★|knife|karambit|bayonet/i.test(name)) return 'Knife';
   if (/gloves/i.test(name)) return 'Gloves';
   return 'Weapon';
+}
+
+/**
+ * Steam's `tradable` flag arrives on every public sync but had nowhere to go: it was buried in
+ * the opaque provider payload and never surfaced. For a skin tracker "can I sell this?" is one
+ * of the most important attributes, so it is lifted onto the holding. The payload predates
+ * this field for rows written before, hence the undefined case.
+ */
+function readTradable(payload: unknown) {
+  if (typeof payload !== 'string') return undefined;
+  try { const value = (JSON.parse(payload) as { tradable?: unknown }).tradable; return typeof value === 'boolean' ? value : undefined; } catch { return undefined; }
 }
 
 function matchesRule(holding: Holding, rule: Portfolio['rules'][number]) {

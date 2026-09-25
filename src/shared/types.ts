@@ -32,6 +32,9 @@ export interface Holding {
   rarity?: string;
   location: string;
   quantity: number;
+  /** Whether Steam currently allows this item to be traded or sold. Undefined when the
+   *  connector did not report it (Game Coordinator sourced assets). */
+  tradable?: boolean;
   floatValue?: number;
   paintSeed?: number;
   tradableAfter?: string;
@@ -123,7 +126,6 @@ export interface ReconciliationIssue {
 export interface AppSettings {
   language: 'de' | 'en';
   currency: string;
-  theme: 'dark' | 'light' | 'system';
   startWithWindows: boolean;
   publicSyncMinutes: number;
   privateSyncMinutes: number;
@@ -192,6 +194,7 @@ export interface AppApi {
   updateSettings: (settings: AppSettings) => Promise<AppSettings>;
   setSecret: (key: 'csfloat' | 'priceempire', value: string) => Promise<void>;
   hasSecret: (key: 'csfloat' | 'priceempire') => Promise<boolean>;
+  clearSecret: (key: 'csfloat' | 'priceempire') => Promise<void>;
   exportXlsx: () => Promise<ExportResult>;
   exportJson: () => Promise<ExportResult>;
   importFile: () => Promise<ImportResult>;

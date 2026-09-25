@@ -9,7 +9,7 @@ import type { ExportService } from '@/main/services/exportService';
 import type { Scheduler } from '@/main/services/scheduler';
 
 const steamIdSchema = z.string().regex(/^7656119\d{10}$/i, 'Enter a valid SteamID64');
-const settingsSchema = z.object({ language: z.enum(['de','en']), currency: z.string().length(3), theme: z.enum(['dark','light','system']), startWithWindows: z.boolean(),
+const settingsSchema = z.object({ language: z.enum(['de','en']), currency: z.string().length(3), startWithWindows: z.boolean(),
   publicSyncMinutes: z.number().min(5).max(1440), privateSyncMinutes: z.number().min(15).max(10080), priceSyncMinutes: z.number().min(15).max(1440),
   storageSyncHours: z.number().min(1).max(720), providerPriority: z.array(z.string()), privateConnectorAcknowledged: z.boolean(),
   pricingCursor: z.string().nullable(), pricingBatchSize: z.number().int().min(5).max(200) });
@@ -52,6 +52,7 @@ export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateS
   ipcMain.handle(IPC.updateSettings, (_, input) => { const settings = settingsSchema.parse(input); db.setSettings(settings); app.setLoginItemSettings({ openAtLogin: settings.startWithWindows }); scheduler.restart(); return settings; });
   ipcMain.handle(IPC.setSecret, (_, key: string, value: string) => secrets.set(`provider:${z.enum(['csfloat','priceempire']).parse(key)}`, z.string().min(1).parse(value)));
   ipcMain.handle(IPC.hasSecret, (_, key: string) => secrets.has(`provider:${z.enum(['csfloat','priceempire']).parse(key)}`));
+  ipcMain.handle(IPC.clearSecret, (_, key: string) => { secrets.remove(`provider:${z.enum(['csfloat','priceempire']).parse(key)}`); });
   ipcMain.handle(IPC.exportXlsx, () => exports.exportXlsx()); ipcMain.handle(IPC.exportJson, () => exports.exportJson());
   ipcMain.handle(IPC.importFile, () => exports.importFile()); ipcMain.handle(IPC.backup, () => exports.backup()); ipcMain.handle(IPC.restore, () => exports.restore());
   ipcMain.handle(IPC.demo, () => db.seedDemo());

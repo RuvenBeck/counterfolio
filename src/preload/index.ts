@@ -15,6 +15,7 @@ const api: AppApi = {
   listIssues: () => ipcRenderer.invoke(IPC.issues), resolveIssue: (id, status) => ipcRenderer.invoke(IPC.resolveIssue, id, status),
   getSettings: () => ipcRenderer.invoke(IPC.settings), updateSettings: (settings) => ipcRenderer.invoke(IPC.updateSettings, settings),
   setSecret: (key, value) => ipcRenderer.invoke(IPC.setSecret, key, value), hasSecret: (key) => ipcRenderer.invoke(IPC.hasSecret, key),
+  clearSecret: (key) => ipcRenderer.invoke(IPC.clearSecret, key),
   exportXlsx: () => ipcRenderer.invoke(IPC.exportXlsx), exportJson: () => ipcRenderer.invoke(IPC.exportJson), importFile: () => ipcRenderer.invoke(IPC.importFile),
   backup: () => ipcRenderer.invoke(IPC.backup), restore: () => ipcRenderer.invoke(IPC.restore), seedDemo: () => ipcRenderer.invoke(IPC.demo)
 };
