@@ -17,11 +17,10 @@ Please report vulnerabilities privately to the repository owner before opening a
 
 Run `npm audit --omit=dev`, `npm test`, and `npm run typecheck` before every release. Dependency overrides in `package.json` intentionally replace vulnerable transitive versions used by Steam and Excel libraries; do not remove them without a clean production audit.
 
-### Known advisory
+### Dependency advisories
 
-`npm audit --omit=dev` currently reports two `adm-zip` advisories (symlink-following extraction and an
-uncontrolled allocation) reached through `steam-user`. The `overrides` block pins `adm-zip` to the
-vulnerable range, because that is the version the Steam connector resolves. `npm audit fix --force`
-would install a newer `steam-user`, which is a breaking change to the private connector and needs its
-own review. This is tracked in the README's known limitations and must be resolved before the project
-is described as production-ready.
+Two `adm-zip` advisories (symlink-following extraction and an uncontrolled allocation) reached this
+project through `steam-user`. They affected `<=0.6.0`; the `overrides` block now pins `^0.6.1` and
+`npm audit --omit=dev` is clean. This was a patch bump of a transitive dependency, not the
+`steam-user` upgrade that `npm audit fix --force` would have performed. The `overrides` block remains
+deliberate — do not remove it without a clean production audit.

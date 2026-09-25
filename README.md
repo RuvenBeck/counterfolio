@@ -99,9 +99,6 @@ Each pricing cycle asks for one batch (`Settings → Items per price batch`, def
   for items discovered through the Game Coordinator storage connector.
 - Price history is recorded as it arrives, so the 24h/7d change and the movers list stay empty until
   the app has run for at least that long. They are not backfilled from Steam.
-- `npm audit --omit=dev` currently reports two advisories in `adm-zip`, pulled in by `steam-user`
-  through the `overrides` block. Resolving them requires a breaking `steam-user` upgrade and a
-  production audit of that connector; see `CONTRIBUTING.md` before touching the overrides.
 
 ## Project status
 
