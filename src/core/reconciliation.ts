@@ -9,6 +9,14 @@ export interface SnapshotAsset {
 
 export interface StoredAsset extends SnapshotAsset { id: string; missingCount: number; status: string }
 
+/**
+ * Diffs a stored inventory against a fresh Steam snapshot.
+ *
+ * `updated` used to contain every asset present in both sets, which made `SyncResult.updated`
+ * always equal the full inventory size and made `updateAsset` rewrite every row on every sync.
+ * Only assets whose tracked fields actually changed are reported now, so the counter means
+ * something and the write set stays limited to real changes.
+ */
 export function reconcileSnapshot(stored: StoredAsset[], incoming: SnapshotAsset[]) {
   const storedBySteamId = new Map(stored.map((asset) => [asset.steamAssetId, asset]));
   const incomingIds = new Set(incoming.map((asset) => asset.steamAssetId));
@@ -18,8 +26,14 @@ export function reconcileSnapshot(stored: StoredAsset[], incoming: SnapshotAsset
 
   for (const asset of incoming) {
     const previous = storedBySteamId.get(asset.steamAssetId);
-    if (!previous) added.push(asset);
-    else updated.push({ before: previous, after: asset, storageMove: previous.locationKey !== asset.locationKey });
+    if (!previous) { added.push(asset); continue; }
+    const storageMove = (previous.locationKey ?? undefined) !== (asset.locationKey ?? undefined);
+    const changed = storageMove
+      || previous.quantity !== asset.quantity
+      || previous.marketHashName !== asset.marketHashName
+      || previous.classId !== asset.classId
+      || previous.instanceId !== asset.instanceId;
+    if (changed) updated.push({ before: previous, after: asset, storageMove });
   }
   for (const asset of stored) {
     if (!incomingIds.has(asset.steamAssetId)) {

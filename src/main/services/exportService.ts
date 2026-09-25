@@ -1,8 +1,10 @@
 import ExcelJS from 'exceljs';
 import Papa from 'papaparse';
+import Database from 'better-sqlite3';
 import { dialog } from 'electron';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
+import { deterministicImportKey } from '@/core/reconciliation';
 import type { AppDatabase } from '@/main/db/database';
 import type { ManualLedgerInput } from '@/shared/types';
 
@@ -20,7 +22,9 @@ export class ExportService {
       { metric: 'Exported at', value: new Date().toISOString() }, { metric: 'Reporting currency', value: dashboard.currency },
       { metric: 'Portfolio value', value: dashboard.totalValueMinor / 100 }, { metric: 'Cost basis', value: dashboard.costBasisMinor / 100 },
       { metric: 'Unrealized P&L', value: dashboard.unrealizedPnlMinor / 100 }, { metric: 'Realized P&L', value: dashboard.realizedPnlMinor / 100 },
-      { metric: 'Cost coverage', value: dashboard.coveragePercent / 100 }, { metric: 'Holdings', value: dashboard.holdingsCount }
+      // coveragePercent is already 0-100; dividing again rendered "42%" as "0.42".
+      { metric: 'Cost coverage', value: dashboard.coveragePercent }, { metric: 'Holdings', value: dashboard.holdingsCount },
+      { metric: 'Sales without cost basis', value: dashboard.realizedUnpricedCount }
     ]);
     summary.getColumn('value').numFmt = '#,##0.00';
 
@@ -33,8 +37,13 @@ export class ExportService {
     holdingsSheet.addRows(holdings.map((item) => ({ ...item, costBasis: item.costBasisMinor / 100, fairValue: item.fairValueAtAcquisitionMinor / 100, currentValue: item.currentValueMinor / 100 })));
 
     const transactions = workbook.addWorksheet('Transactions', { views: [{ state: 'frozen', ySplit: 1 }] });
-    const ledger = this.db.db.prepare('SELECT occurred_at,type,title,amount_minor,currency,source,source_key,note FROM ledger_events ORDER BY occurred_at').all() as Record<string, unknown>[];
-    transactions.columns = [['Occurred','occurred_at'],['Type','type'],['Title','title'],['Amount','amount'],['Currency','currency'],['Source','source'],['Source key','source_key'],['Note','note']]
+    // `account_uuid` and `quantity` are what the importer needs to rebuild the same ledger
+    // rows; without them every import fell back to `accounts[0]` and a quantity of 1.
+    const ledger = this.db.db.prepare(`SELECT le.occurred_at,le.type,le.title,le.amount_minor,le.currency,le.source,le.source_key,le.note,le.account_id,
+      (SELECT tl.quantity FROM transaction_lines tl WHERE tl.event_id=le.id LIMIT 1) quantity
+      FROM ledger_events le ORDER BY le.occurred_at`).all() as Record<string, unknown>[];
+    transactions.columns = [['Occurred','occurred_at'],['Type','type'],['Title','title'],['Amount','amount'],['Currency','currency'],
+      ['Quantity','quantity'],['Account UUID','account_id'],['Source','source'],['Source key','source_key'],['Note','note']]
       .map(([header,key]) => ({ header, key, width: (header?.length ?? 10) + 14 }));
     transactions.addRows(ledger.map((row) => ({ ...row, amount: Number(row.amount_minor) / 100 })));
 
@@ -75,18 +84,42 @@ export class ExportService {
     if (extname(file).toLowerCase() === '.csv') rows = Papa.parse<Record<string, unknown>>(readFileSync(file, 'utf8'), { header: true, skipEmptyLines: true }).data;
     else { const workbook = new ExcelJS.Workbook(); await workbook.xlsx.readFile(file); const sheet = workbook.getWorksheet('Transactions') ?? workbook.worksheets[0]; if (!sheet) return { imported: 0, issues: 1, canceled: false };
       const headers = (sheet.getRow(1).values as unknown[]).slice(1).map(String); sheet.eachRow((row, index) => { if (index === 1) return; const values = (row.values as unknown[]).slice(1); rows.push(Object.fromEntries(headers.map((header, cell) => [header, values[cell]]))); }); }
-    const accounts = this.db.listAccounts(); let imported = 0; let issues = 0;
-    for (const row of rows) {
+    const accounts = this.db.listAccounts(); let imported = 0; let issues = 0; const problems: string[] = [];
+    for (const [index, row] of rows.entries()) {
       try {
-        const account = accounts.find((item) => item.id === String(row.accountId ?? row['Account UUID'])) ?? accounts[0]; if (!account) throw new Error('No account');
-        const input: ManualLedgerInput = { accountId: account.id, type: String(row.type ?? row.Type ?? 'manual') as ManualLedgerInput['type'],
-          marketHashName: String(row.marketHashName ?? row.Item ?? row.title ?? 'Imported item'), quantity: Number(row.quantity ?? row.Quantity ?? 1),
-          occurredAt: new Date(String(row.occurredAt ?? row.Occurred ?? new Date().toISOString())).toISOString(),
-          amountMinor: Math.round(Number(row.amount ?? row.Amount ?? 0) * 100), currency: String(row.currency ?? row.Currency ?? 'EUR'), note: 'Imported from file' };
-        this.db.addManualEvent(input); imported += 1;
-      } catch { issues += 1; }
+        // Match the account explicitly. The `?? accounts[0]` fallback silently filed every
+        // transaction of a workbook into whichever account happened to be first.
+        const wantedId = String(row.account_id ?? row.accountId ?? row['Account UUID'] ?? '').trim();
+        const wantedName = String(row.account ?? row.Account ?? '').trim();
+        const account = accounts.find((item) => wantedId && item.id === wantedId)
+          ?? (wantedName ? accounts.find((item) => item.displayName === wantedName) : undefined);
+        if (!account) {
+          if (wantedId || wantedName) throw new Error(`Unknown account "${wantedId || wantedName}"`);
+          if (!accounts[0]) throw new Error('No account exists to import into');
+          problems.push(`Row ${index + 1}: no account column, imported into "${accounts[0].displayName}"`);
+        }
+        // A row whose date cannot be read is skipped with a reason. `new Date('garbage').toISOString()`
+        // threw a RangeError that the bare catch turned into a silent counter increment.
+        const rawDate = String(row.occurredAt ?? row.Occurred ?? '').trim();
+        const parsedDate = rawDate ? Date.parse(rawDate) : Number.NaN;
+        if (!Number.isFinite(parsedDate)) throw new Error(`Unreadable date "${rawDate || '(empty)'}"`);
+        const amount = Number(row.amount ?? row.Amount ?? 0);
+        if (!Number.isFinite(amount)) throw new Error(`Unreadable amount "${String(row.amount ?? row.Amount)}"`);
+        const quantity = Math.max(1, Math.round(Number(row.quantity ?? row.Quantity ?? 1) || 1));
+        const input: ManualLedgerInput = { accountId: account!.id, type: String(row.type ?? row.Type ?? 'manual') as ManualLedgerInput['type'],
+          marketHashName: String(row.marketHashName ?? row.Item ?? row.title ?? row.Title ?? 'Imported item'), quantity,
+          occurredAt: new Date(parsedDate).toISOString(),
+          amountMinor: Math.round(amount * 100), currency: String(row.currency ?? row.Currency ?? this.db.getSettings().currency).toUpperCase(), note: 'Imported from file' };
+        // Deterministic key: re-importing the same file is a no-op instead of a full duplicate.
+        this.db.addManualEvent(input, `import:${deterministicImportKey('ledger-row', [file, index, account!.id, input.type, input.marketHashName, input.occurredAt, input.amountMinor])}`);
+        imported += 1;
+      } catch (error) {
+        issues += 1;
+        problems.push(`Row ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-    return { imported, issues, canceled: false };
+    if (problems.length) console.warn('[import]', problems.join('\n'));
+    return { imported, issues, canceled: false, problems };
   }
 
   async backup() {
@@ -95,10 +128,27 @@ export class ExportService {
     await this.db.db.backup(selection.filePath); return { canceled: false, path: selection.filePath };
   }
 
+  /**
+   * Stages a backup for the next cold start. The file is opened and checked for our schema
+   * first: the swap in the main process happens before the database is instantiated, so a
+   * wrong or truncated file would otherwise replace the user's data and then fail to open,
+   * with no way back.
+   */
   async restore() {
     const selection = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Counterfolio backup', extensions: ['sqlite'] }] });
     if (selection.canceled || !selection.filePaths[0]) return { canceled: true };
-    copyFileSync(selection.filePaths[0], this.pendingRestorePath); return { canceled: false, path: selection.filePaths[0] };
+    const source = selection.filePaths[0];
+    try {
+      const candidate = new Database(source, { readonly: true, fileMustExist: true });
+      try {
+        const hasAccounts = candidate.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='steam_accounts'").get();
+        if (!hasAccounts) throw new Error('The file is a SQLite database but not a Counterfolio backup');
+      } finally { candidate.close(); }
+    } catch (error) {
+      return { canceled: false, path: source, error: `Not a usable Counterfolio backup: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    copyFileSync(source, this.pendingRestorePath);
+    return { canceled: false, path: source };
   }
 }
 

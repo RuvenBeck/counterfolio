@@ -14,11 +14,13 @@ export interface ConnectorAsset extends SnapshotAsset {
 
 export class PublicInventoryConnector {
   readonly id = 'steam-public-inventory';
+  static readonly maxPages = 20;
 
-  async fetch(steamId: string): Promise<ConnectorAsset[]> {
+  async fetch(steamId: string): Promise<{ assets: ConnectorAsset[]; warnings: string[] }> {
     const allAssets: SteamAsset[] = []; const descriptions = new Map<string, SteamDescription>();
+    const warnings: string[] = [];
     let startAssetId: string | undefined;
-    for (let page = 0; page < 20; page += 1) {
+    for (let page = 0; page < PublicInventoryConnector.maxPages; page += 1) {
       const url = new URL(`https://steamcommunity.com/inventory/${steamId}/730/2`);
       url.searchParams.set('l', 'english'); url.searchParams.set('count', '2000');
       if (startAssetId) url.searchParams.set('start_assetid', startAssetId);
@@ -28,12 +30,19 @@ export class PublicInventoryConnector {
       if (!response.ok) throw new Error(`Steam inventory request failed (${response.status})`);
       const body = await response.json() as { success: number; assets?: SteamAsset[]; descriptions?: SteamDescription[]; more_items?: number; last_assetid?: string };
       if (!body.success) throw new Error('Steam returned an unsuccessful inventory response');
-      allAssets.push(...(body.assets ?? []));
+      const pageAssets = body.assets ?? [];
+      allAssets.push(...pageAssets);
       for (const description of body.descriptions ?? []) descriptions.set(`${description.classid}_${description.instanceid}`, description);
       if (!body.more_items || !body.last_assetid) break;
+      // A page that returns nothing new means the cursor is not advancing. Without this the
+      // loop burned all 20 iterations on 30-second-timeout requests for a stuck cursor.
+      if (pageAssets.length === 0 || body.last_assetid === startAssetId) { warnings.push('Steam stopped returning new inventory pages; the snapshot may be incomplete'); break; }
       startAssetId = body.last_assetid;
+      if (page === PublicInventoryConnector.maxPages - 1) {
+        warnings.push(`Inventory exceeds the ${PublicInventoryConnector.maxPages * 2000} item sync limit and was truncated`);
+      }
     }
-    return allAssets.map((asset) => {
+    const assets = allAssets.map((asset) => {
       const description = descriptions.get(`${asset.classid}_${asset.instanceid}`);
       const tags = description?.tags ?? [];
       return {
@@ -47,11 +56,12 @@ export class PublicInventoryConnector {
         payload: { tradable: description?.tradable, marketable: description?.marketable, type: description?.type, descriptions: description?.descriptions }
       };
     });
+    return { assets, warnings };
   }
 }
 
 function tag(tags: SteamDescription['tags'], category: string) { return tags?.find((item) => item.category === category)?.localized_tag_name; }
-function inferCategory(value: string) {
+export function inferCategory(value: string) {
   if (/case|capsule|container|package/i.test(value)) return 'Container';
   if (/sticker/i.test(value)) return 'Sticker';
   if (/knife|karambit|bayonet/i.test(value)) return 'Knife';

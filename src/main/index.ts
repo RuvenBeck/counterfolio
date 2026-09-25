@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
-import { existsSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppDatabase } from '@/main/db/database';
 import { SecretStore } from '@/main/security/secretStore';
@@ -14,6 +14,14 @@ import { registerIpc } from '@/main/ipc';
 import type { PriceProvider } from '@/core/pricing';
 
 let mainWindow: BrowserWindow | null = null; let tray: Tray | null = null; let isQuitting = false;
+
+// Two instances on one SQLite file would race on the WAL and could interleave a pending
+// restore with a running process. The second launch just surfaces the existing window.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { mainWindow?.show(); mainWindow?.focus(); });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -48,9 +56,25 @@ function createTray() {
   tray.on('double-click', () => mainWindow?.show());
 }
 
+/**
+ * Swaps a staged restore into place. The database runs in WAL mode, so `renameSync` alone
+ * replaces only the main file and leaves the *previous* database's `-wal`/`-shm` sidecars
+ * next to the new one. SQLite would then either refuse to open it (SQLITE_CORRUPT, and the
+ * restored copy is now the casualty too) or replay stale frames onto the restored data, so
+ * the sidecars have to go with the file they belong to.
+ */
+function applyPendingRestore(pendingRestorePath: string, databasePath: string) {
+  renameSync(pendingRestorePath, databasePath);
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${databasePath}${suffix}`;
+    if (existsSync(sidecar)) rmSync(sidecar, { force: true });
+  }
+}
+
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   const dataPath = app.getPath('userData'); const databasePath = join(dataPath, 'counterfolio.sqlite'); const pendingRestorePath = join(dataPath, 'restore.pending.sqlite');
-  if (existsSync(pendingRestorePath)) renameSync(pendingRestorePath, databasePath);
+  if (existsSync(pendingRestorePath)) applyPendingRestore(pendingRestorePath, databasePath);
   const db = new AppDatabase(databasePath); const secrets = new SecretStore(join(dataPath, 'secrets.dat'));
   if (process.env.COUNTERFOLIO_DEMO === '1') db.seedDemo();
   const publicInventory = new PublicInventoryConnector(); const privateSteam = new PrivateSteamConnector(secrets); const gameCoordinator = new GameCoordinatorConnector(secrets); const fx = new FxService();

@@ -10,7 +10,7 @@ import { TradePlannerView } from './components/TradePlannerView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
 
-const emptyDashboard: DashboardData = { currency: 'EUR', totalValueMinor: 0, costBasisMinor: 0, unrealizedPnlMinor: 0, realizedPnlMinor: 0, coveragePercent: 0, change24hPercent: 0, change7dPercent: 0, holdingsCount: 0, issuesCount: 0, timeline: [], allocation: [], movers: [], activity: [] };
+const emptyDashboard: DashboardData = { currency: 'EUR', totalValueMinor: 0, costBasisMinor: 0, unrealizedPnlMinor: 0, realizedPnlMinor: 0, realizedUnpricedCount: 0, coveragePercent: 0, change24hPercent: 0, change7dPercent: 0, holdingsCount: 0, issuesCount: 0, timeline: [], allocation: [], movers: [], activity: [] };
 const defaultSettings: AppSettings = { language: 'de', currency: 'EUR', theme: 'dark', startWithWindows: false, publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24, providerPriority: ['steam','csfloat','priceempire'], privateConnectorAcknowledged: false };
 
 export function App() {

@@ -1,17 +1,13 @@
 import { safeStorage } from 'electron';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { mkdirSync } from 'node:fs';
 
 export class SecretStore {
   constructor(private readonly path: string) {}
 
   set(key: string, value: string) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows secure storage is unavailable');
-    const values = this.readAll();
-    values[key] = safeStorage.encryptString(value).toString('base64');
-    mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, JSON.stringify(values), { encoding: 'utf8', mode: 0o600 });
+    this.write({ ...this.readAll(), [key]: safeStorage.encryptString(value).toString('base64') });
   }
 
   get(key: string) {
@@ -21,7 +17,41 @@ export class SecretStore {
   }
 
   has(key: string) { return Boolean(this.get(key)); }
-  remove(key: string) { const values = this.readAll(); delete values[key]; writeFileSync(this.path, JSON.stringify(values), 'utf8'); }
+
+  remove(key: string) {
+    const values = this.readAll();
+    if (!(key in values)) return;
+    delete values[key];
+    this.write(values);
+  }
+
+  /** Drops every stored key whose name starts with `prefix`. */
+  removePrefix(prefix: string) {
+    const values = this.readAll();
+    const remaining = Object.fromEntries(Object.entries(values).filter(([key]) => !key.startsWith(prefix)));
+    if (Object.keys(remaining).length === Object.keys(values).length) return;
+    this.write(remaining);
+  }
+
+  /**
+   * Writes through a temporary file and renames, so an interrupted write cannot leave a
+   * truncated secrets file. `readAll` swallows a JSON parse error and returns `{}`, so the old
+   * plain `writeFileSync` turned a crash mid-write into every Steam session silently
+   * disappearing with no error surfaced anywhere.
+   */
+  private write(values: Record<string, string>) {
+    mkdirSync(dirname(this.path), { recursive: true });
+    const temporary = `${this.path}.${process.pid}.tmp`;
+    writeFileSync(temporary, JSON.stringify(values), { encoding: 'utf8', mode: 0o600 });
+    try {
+      renameSync(temporary, this.path);
+    } catch {
+      // Windows can refuse a rename onto an existing file that something still holds open.
+      rmSync(this.path, { force: true });
+      renameSync(temporary, this.path);
+    }
+  }
+
   private readAll(): Record<string, string> {
     if (!existsSync(this.path)) return {};
     try { return JSON.parse(readFileSync(this.path, 'utf8')); } catch { return {}; }

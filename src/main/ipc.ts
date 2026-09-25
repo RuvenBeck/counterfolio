@@ -18,7 +18,15 @@ export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateS
   ipcMain.handle(IPC.dashboard, () => db.dashboard());
   ipcMain.handle(IPC.accounts, () => db.listAccounts());
   ipcMain.handle(IPC.addWatch, (_, steamId: string, displayName?: string) => db.addAccount({ steamId: steamIdSchema.parse(steamId), displayName: displayName?.trim() || `Steam ${steamId.slice(-6)}`, kind: 'watch' }));
-  ipcMain.handle(IPC.removeAccount, (_, id: string) => db.removeAccount(z.string().uuid().parse(id)));
+  ipcMain.handle(IPC.removeAccount, (_, id: string) => {
+    const accountId = z.string().uuid().parse(id);
+    const account = db.getAccount(accountId);
+    db.removeAccount(accountId);
+    // Deleting the SQLite row cascades to holdings, history and issues, but the Steam refresh
+    // token and session cookies live in secrets.dat outside the database. They used to be left
+    // behind, so live credentials accumulated for every account ever added.
+    if (account) secrets.removePrefix(`steam:${account.steamId}:`);
+  });
   ipcMain.handle(IPC.syncAccount, (_, id: string) => sync.syncAccount(z.string().uuid().parse(id)));
   ipcMain.handle(IPC.beginQr, () => privateSteam.beginQrLogin());
   ipcMain.handle(IPC.pollQr, async (_, sessionId: string) => {

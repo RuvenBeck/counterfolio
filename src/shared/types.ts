@@ -37,8 +37,10 @@ export interface Holding {
   tradableAfter?: string;
   acquiredAt?: string;
   acquisitionSource: string;
+  /** TOTAL acquisition cost of the whole holding, never the per-unit cost. Pair it with `currentValueMinor * quantity`. */
   costBasisMinor: number;
   fairValueAtAcquisitionMinor: number;
+  /** Price of a SINGLE unit, in minor units. Multiply by `quantity` before comparing against `costBasisMinor`. */
   currentValueMinor: number;
   currency: string;
   priceProvider?: string;
@@ -53,6 +55,8 @@ export interface DashboardData {
   costBasisMinor: number;
   unrealizedPnlMinor: number;
   realizedPnlMinor: number;
+  /** Sales left out of `realizedPnlMinor` because no cost basis could be resolved for the departing item. */
+  realizedUnpricedCount: number;
   coveragePercent: number;
   change24hPercent: number;
   change7dPercent: number;
@@ -135,6 +139,7 @@ export interface ManualLedgerInput {
   marketHashName: string;
   quantity: number;
   occurredAt: string;
+  /** TOTAL amount for the whole event, not per unit — a 120-case acquisition for EUR 145.00 passes 14500. */
   amountMinor: number;
   currency: string;
   note?: string;
@@ -150,7 +155,8 @@ export interface SyncResult {
   warnings: string[];
 }
 
-export interface ExportResult { path?: string; canceled: boolean }
+export interface ExportResult { path?: string; canceled: boolean; error?: string }
+export interface ImportResult { imported: number; issues: number; canceled: boolean; problems: string[] }
 
 export interface AppApi {
   dashboard: () => Promise<DashboardData>;
@@ -176,7 +182,7 @@ export interface AppApi {
   hasSecret: (key: 'csfloat' | 'priceempire') => Promise<boolean>;
   exportXlsx: () => Promise<ExportResult>;
   exportJson: () => Promise<ExportResult>;
-  importFile: () => Promise<{ imported: number; issues: number; canceled: boolean }>;
+  importFile: () => Promise<ImportResult>;
   backup: () => Promise<ExportResult>;
   restore: () => Promise<ExportResult>;
   seedDemo: () => Promise<void>;

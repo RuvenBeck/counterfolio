@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { deterministicImportKey } from '@/core/reconciliation';
 import type {
   AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, ReconciliationIssue, SteamAccount, TradePlan
 } from '@/shared/types';
@@ -11,6 +12,114 @@ const DEFAULT_SETTINGS: AppSettings = {
   publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24,
   providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false
 };
+
+const SCHEMA_VERSION = 2;
+
+const SCHEMA_V1 = `
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+  CREATE TABLE steam_accounts (
+    id TEXT PRIMARY KEY, steam_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('own','watch')),
+    avatar_url TEXT, private_connector_enabled INTEGER NOT NULL DEFAULT 0, last_sync_at TEXT, status TEXT NOT NULL DEFAULT 'idle',
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE catalog_items (
+    id TEXT PRIMARY KEY, market_hash_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
+    collection_name TEXT, rarity TEXT, icon_url TEXT, metadata_json TEXT NOT NULL DEFAULT '{}'
+  );
+  CREATE TABLE storage_locations (
+    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
+    steam_asset_id TEXT, name TEXT NOT NULL, UNIQUE(account_id, type, name)
+  );
+  CREATE TABLE asset_instances (
+    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
+    catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id), steam_asset_id TEXT, class_id TEXT, instance_id TEXT,
+    location_id TEXT REFERENCES storage_locations(id), quantity INTEGER NOT NULL DEFAULT 1, float_value REAL, paint_seed INTEGER,
+    stickers_json TEXT NOT NULL DEFAULT '[]', charms_json TEXT NOT NULL DEFAULT '[]', tradable_after TEXT,
+    status TEXT NOT NULL DEFAULT 'active', missing_count INTEGER NOT NULL DEFAULT 0, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+    acquired_at TEXT, acquisition_source TEXT NOT NULL DEFAULT 'unknown', cost_basis_minor INTEGER NOT NULL DEFAULT 0,
+    cost_currency TEXT NOT NULL DEFAULT 'EUR', acquisition_fair_value_minor INTEGER NOT NULL DEFAULT 0,
+    fair_value_currency TEXT NOT NULL DEFAULT 'EUR', confidence REAL NOT NULL DEFAULT 0.5, tags_json TEXT NOT NULL DEFAULT '[]',
+    provider_payload_json TEXT NOT NULL DEFAULT '{}', UNIQUE(account_id, steam_asset_id)
+  );
+  CREATE TABLE holding_lots (
+    id TEXT PRIMARY KEY, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE, quantity INTEGER NOT NULL,
+    remaining_quantity INTEGER NOT NULL, unit_cost_minor INTEGER NOT NULL, currency TEXT NOT NULL, acquired_at TEXT NOT NULL
+  );
+  CREATE TABLE inventory_snapshots (
+    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
+    observed_at TEXT NOT NULL, asset_count INTEGER NOT NULL, payload_hash TEXT NOT NULL, source TEXT NOT NULL,
+    UNIQUE(account_id, payload_hash)
+  );
+  CREATE TABLE ledger_events (
+    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE SET NULL, type TEXT NOT NULL,
+    source TEXT NOT NULL, source_key TEXT NOT NULL UNIQUE, occurred_at TEXT NOT NULL, amount_minor INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'EUR', title TEXT NOT NULL, note TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+  );
+  CREATE TABLE transaction_lines (
+    id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES ledger_events(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id),
+    catalog_item_id TEXT REFERENCES catalog_items(id), direction TEXT NOT NULL, quantity INTEGER NOT NULL, cost_basis_minor INTEGER NOT NULL DEFAULT 0,
+    fair_value_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'EUR'
+  );
+  CREATE TABLE price_quotes (
+    id TEXT PRIMARY KEY, catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE, provider TEXT NOT NULL,
+    price_minor INTEGER NOT NULL, currency TEXT NOT NULL, original_price_minor INTEGER NOT NULL, original_currency TEXT NOT NULL,
+    fx_rate REAL NOT NULL DEFAULT 1, observed_at TEXT NOT NULL, quality TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(catalog_item_id, provider, observed_at)
+  );
+  CREATE TABLE valuation_snapshots (
+    id TEXT PRIMARY KEY, portfolio_id TEXT, observed_at TEXT NOT NULL, value_minor INTEGER NOT NULL, deposits_minor INTEGER NOT NULL DEFAULT 0,
+    pnl_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL
+  );
+  CREATE TABLE portfolios (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '#8b5cf6',
+    rules_json TEXT NOT NULL DEFAULT '[]', manual_asset_ids_json TEXT NOT NULL DEFAULT '[]', price_provider TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE trade_plans (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, plan_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE alerts (
+    id TEXT PRIMARY KEY, type TEXT NOT NULL, target_id TEXT, threshold_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+    last_triggered_at TEXT, created_at TEXT NOT NULL
+  );
+  CREATE TABLE sync_runs (
+    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, source TEXT NOT NULL, status TEXT NOT NULL,
+    started_at TEXT NOT NULL, completed_at TEXT, added INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0, error TEXT
+  );
+  CREATE TABLE reconciliation_issues (
+    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, resolved_at TEXT
+  );
+  CREATE INDEX idx_assets_active ON asset_instances(account_id, status);
+  CREATE INDEX idx_quotes_catalog_time ON price_quotes(catalog_item_id, observed_at DESC);
+  CREATE INDEX idx_ledger_time ON ledger_events(occurred_at DESC);
+  CREATE INDEX idx_issues_status ON reconciliation_issues(status, created_at DESC);
+`;
+
+/**
+ * v2 corrects the storage_locations uniqueness key. It was UNIQUE(account_id, type, name)
+ * while `ensureStorageLocation` looks rows up by steam_asset_id, so two distinct storage units
+ * that happened to share a display name collided on the name constraint and the insert threw.
+ * Inventory rows have no steam asset id, so they get their name as a stand-in key.
+ *
+ * It also adds the indexes the aggregation queries were missing: `dashboard()` sorts the whole
+ * valuation series on every call, and the realized-P&L sum filters ledger events by type and
+ * currency.
+ */
+const SCHEMA_V2 = `
+  CREATE TABLE storage_locations_v2 (
+    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
+    steam_asset_id TEXT, name TEXT NOT NULL, UNIQUE(account_id, type, steam_asset_id)
+  );
+  INSERT INTO storage_locations_v2(id,account_id,type,steam_asset_id,name)
+    SELECT id,account_id,type,COALESCE(steam_asset_id,name),name FROM storage_locations;
+  DROP TABLE storage_locations;
+  ALTER TABLE storage_locations_v2 RENAME TO storage_locations;
+  CREATE INDEX idx_locations_account ON storage_locations(account_id, type);
+  CREATE INDEX idx_valuation_time ON valuation_snapshots(observed_at);
+  CREATE INDEX idx_ledger_type_currency ON ledger_events(type, currency);
+`;
 
 export class AppDatabase {
   readonly db: Database.Database;
@@ -25,92 +134,23 @@ export class AppDatabase {
 
   close() { this.db.close(); }
 
+  /**
+   * Versioned, transactional schema migrations. Everything below runs inside one transaction
+   * and the version bump commits with it: previously the DDL was a bare `db.exec` and
+   * `PRAGMA user_version = 1` was its *last* statement, so a failure halfway through left a
+   * half-built schema at version 0 and every later launch died on "table settings already
+   * exists" — the app could never start again without hand-editing the database file.
+   */
   private migrate() {
     const version = this.db.pragma('user_version', { simple: true }) as number;
-    if (version >= 1) return;
-    this.db.exec(`
-      CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
-      CREATE TABLE steam_accounts (
-        id TEXT PRIMARY KEY, steam_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('own','watch')),
-        avatar_url TEXT, private_connector_enabled INTEGER NOT NULL DEFAULT 0, last_sync_at TEXT, status TEXT NOT NULL DEFAULT 'idle',
-        created_at TEXT NOT NULL
-      );
-      CREATE TABLE catalog_items (
-        id TEXT PRIMARY KEY, market_hash_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
-        collection_name TEXT, rarity TEXT, icon_url TEXT, metadata_json TEXT NOT NULL DEFAULT '{}'
-      );
-      CREATE TABLE storage_locations (
-        id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
-        steam_asset_id TEXT, name TEXT NOT NULL, UNIQUE(account_id, type, name)
-      );
-      CREATE TABLE asset_instances (
-        id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
-        catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id), steam_asset_id TEXT, class_id TEXT, instance_id TEXT,
-        location_id TEXT REFERENCES storage_locations(id), quantity INTEGER NOT NULL DEFAULT 1, float_value REAL, paint_seed INTEGER,
-        stickers_json TEXT NOT NULL DEFAULT '[]', charms_json TEXT NOT NULL DEFAULT '[]', tradable_after TEXT,
-        status TEXT NOT NULL DEFAULT 'active', missing_count INTEGER NOT NULL DEFAULT 0, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
-        acquired_at TEXT, acquisition_source TEXT NOT NULL DEFAULT 'unknown', cost_basis_minor INTEGER NOT NULL DEFAULT 0,
-        cost_currency TEXT NOT NULL DEFAULT 'EUR', acquisition_fair_value_minor INTEGER NOT NULL DEFAULT 0,
-        fair_value_currency TEXT NOT NULL DEFAULT 'EUR', confidence REAL NOT NULL DEFAULT 0.5, tags_json TEXT NOT NULL DEFAULT '[]',
-        provider_payload_json TEXT NOT NULL DEFAULT '{}', UNIQUE(account_id, steam_asset_id)
-      );
-      CREATE TABLE holding_lots (
-        id TEXT PRIMARY KEY, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE, quantity INTEGER NOT NULL,
-        remaining_quantity INTEGER NOT NULL, unit_cost_minor INTEGER NOT NULL, currency TEXT NOT NULL, acquired_at TEXT NOT NULL
-      );
-      CREATE TABLE inventory_snapshots (
-        id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
-        observed_at TEXT NOT NULL, asset_count INTEGER NOT NULL, payload_hash TEXT NOT NULL, source TEXT NOT NULL,
-        UNIQUE(account_id, payload_hash)
-      );
-      CREATE TABLE ledger_events (
-        id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE SET NULL, type TEXT NOT NULL,
-        source TEXT NOT NULL, source_key TEXT NOT NULL UNIQUE, occurred_at TEXT NOT NULL, amount_minor INTEGER NOT NULL DEFAULT 0,
-        currency TEXT NOT NULL DEFAULT 'EUR', title TEXT NOT NULL, note TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
-      );
-      CREATE TABLE transaction_lines (
-        id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES ledger_events(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id),
-        catalog_item_id TEXT REFERENCES catalog_items(id), direction TEXT NOT NULL, quantity INTEGER NOT NULL, cost_basis_minor INTEGER NOT NULL DEFAULT 0,
-        fair_value_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'EUR'
-      );
-      CREATE TABLE price_quotes (
-        id TEXT PRIMARY KEY, catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE, provider TEXT NOT NULL,
-        price_minor INTEGER NOT NULL, currency TEXT NOT NULL, original_price_minor INTEGER NOT NULL, original_currency TEXT NOT NULL,
-        fx_rate REAL NOT NULL DEFAULT 1, observed_at TEXT NOT NULL, quality TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
-        UNIQUE(catalog_item_id, provider, observed_at)
-      );
-      CREATE TABLE valuation_snapshots (
-        id TEXT PRIMARY KEY, portfolio_id TEXT, observed_at TEXT NOT NULL, value_minor INTEGER NOT NULL, deposits_minor INTEGER NOT NULL DEFAULT 0,
-        pnl_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL
-      );
-      CREATE TABLE portfolios (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '#8b5cf6',
-        rules_json TEXT NOT NULL DEFAULT '[]', manual_asset_ids_json TEXT NOT NULL DEFAULT '[]', price_provider TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-      );
-      CREATE TABLE trade_plans (
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, plan_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-      );
-      CREATE TABLE alerts (
-        id TEXT PRIMARY KEY, type TEXT NOT NULL, target_id TEXT, threshold_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-        last_triggered_at TEXT, created_at TEXT NOT NULL
-      );
-      CREATE TABLE sync_runs (
-        id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, source TEXT NOT NULL, status TEXT NOT NULL,
-        started_at TEXT NOT NULL, completed_at TEXT, added INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
-        missing INTEGER NOT NULL DEFAULT 0, error TEXT
-      );
-      CREATE TABLE reconciliation_issues (
-        id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, resolved_at TEXT
-      );
-      CREATE INDEX idx_assets_active ON asset_instances(account_id, status);
-      CREATE INDEX idx_quotes_catalog_time ON price_quotes(catalog_item_id, observed_at DESC);
-      CREATE INDEX idx_ledger_time ON ledger_events(occurred_at DESC);
-      CREATE INDEX idx_issues_status ON reconciliation_issues(status, created_at DESC);
-      PRAGMA user_version = 1;
-    `);
-    this.setSettings(DEFAULT_SETTINGS);
+    if (version >= SCHEMA_VERSION) return;
+    const run = this.db.transaction(() => {
+      if (version < 1) this.db.exec(SCHEMA_V1);
+      if (version < 2) this.db.exec(SCHEMA_V2);
+      this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    });
+    run();
+    if (version < 1) this.setSettings(DEFAULT_SETTINGS);
   }
 
   getSettings(): AppSettings {
@@ -176,6 +216,11 @@ export class AppDatabase {
     return id;
   }
 
+  findLocationId(accountId: string, name: string) {
+    const row = this.db.prepare('SELECT id FROM storage_locations WHERE account_id=? AND name=?').get(accountId, name) as { id: string } | undefined;
+    return row?.id;
+  }
+
   upsertGcAsset(accountId: string, locationId: string, raw: Record<string, unknown>) {
     const steamAssetId = String(raw.id ?? raw.assetid ?? ''); if (!steamAssetId) return;
     const name = String(raw.market_hash_name ?? raw.name ?? `CS2 item ${raw.def_index ?? 'unknown'}`);
@@ -204,38 +249,73 @@ export class AppDatabase {
       WHERE ai.account_id=? AND ai.status!='departed'`).all(accountId) as Array<Record<string, unknown>>;
   }
 
+  /**
+   * Merges rather than replaces: the Game Coordinator path upserts without collection,
+   * rarity or icon, so an unconditional `metadata_json=excluded.metadata_json` would let a
+   * storage sync silently erase what the public connector had already stored. `IS NOT` keeps
+   * an incoming value when the stored one is absent, which `COALESCE` cannot express.
+   */
   upsertCatalog(item: { marketHashName: string; displayName: string; category: string; collection?: string; rarity?: string; iconUrl?: string; metadata?: unknown }) {
     const row = this.db.prepare('SELECT id FROM catalog_items WHERE market_hash_name=?').get(item.marketHashName) as { id: string } | undefined;
     const id = row?.id ?? randomUUID();
     this.db.prepare(`INSERT INTO catalog_items(id,market_hash_name,display_name,category,collection_name,rarity,icon_url,metadata_json)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(market_hash_name) DO UPDATE SET display_name=excluded.display_name,category=excluded.category,
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(market_hash_name) DO UPDATE SET
+      display_name=CASE WHEN catalog_items.display_name IS NOT NULL AND catalog_items.display_name!=excluded.display_name AND catalog_items.display_name!=catalog_items.market_hash_name
+        THEN catalog_items.display_name ELSE excluded.display_name END,
+      category=CASE WHEN excluded.category='Other' AND catalog_items.category!='Other' THEN catalog_items.category ELSE excluded.category END,
       collection_name=COALESCE(excluded.collection_name,catalog_items.collection_name),rarity=COALESCE(excluded.rarity,catalog_items.rarity),
       icon_url=COALESCE(excluded.icon_url,catalog_items.icon_url),metadata_json=excluded.metadata_json`)
       .run(id, item.marketHashName, item.displayName, item.category, item.collection ?? null, item.rarity ?? null, item.iconUrl ?? null, JSON.stringify(item.metadata ?? {}));
     return id;
   }
 
+  /**
+   * Insert-or-reactivate. `listRawAssets` deliberately hides `departed` rows, so an item
+   * that leaves and later comes back is reconciled as `added` — without this upsert that
+   * second insert violates UNIQUE(account_id, steam_asset_id), rolls the whole sync
+   * transaction back and wedges the account permanently. On conflict the existing row is
+   * revived instead; `first_seen_at` and `acquired_at` keep their original values.
+   */
   insertAsset(accountId: string, catalogId: string, asset: Record<string, unknown>) {
-    const id = randomUUID(); const now = new Date().toISOString(); const locationId = this.ensureDefaultLocation(accountId);
+    const now = new Date().toISOString();
+    const existing = asset.steamAssetId
+      ? this.db.prepare('SELECT id FROM asset_instances WHERE account_id=? AND steam_asset_id=?').get(accountId, String(asset.steamAssetId)) as { id: string } | undefined
+      : undefined;
+    if (existing) {
+      this.db.prepare(`UPDATE asset_instances SET catalog_item_id=?,class_id=?,instance_id=?,quantity=?,float_value=?,paint_seed=?,
+        tradable_after=?,status='active',missing_count=0,last_seen_at=?,provider_payload_json=? WHERE id=?`)
+        .run(catalogId, asset.classId ?? null, asset.instanceId ?? null, asset.quantity ?? 1, asset.floatValue ?? null, asset.paintSeed ?? null,
+          asset.tradableAfter ?? null, now, JSON.stringify(asset.payload ?? {}), existing.id);
+      return existing.id;
+    }
+    const id = randomUUID(); const locationId = this.ensureDefaultLocation(accountId);
+    const settings = this.getSettings();
     this.db.prepare(`INSERT INTO asset_instances(id,account_id,catalog_item_id,steam_asset_id,class_id,instance_id,location_id,quantity,
       float_value,paint_seed,tradable_after,status,first_seen_at,last_seen_at,acquired_at,acquisition_source,cost_currency,fair_value_currency,
       provider_payload_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, accountId, catalogId, asset.steamAssetId, asset.classId, asset.instanceId, locationId, asset.quantity ?? 1,
         asset.floatValue ?? null, asset.paintSeed ?? null, asset.tradableAfter ?? null, 'active', now, now, asset.acquiredAt ?? now,
-        asset.acquisitionSource ?? 'inventory_sync', this.getSettings().currency, this.getSettings().currency, JSON.stringify(asset.payload ?? {}));
+        asset.acquisitionSource ?? 'inventory_sync', settings.currency, settings.currency, JSON.stringify(asset.payload ?? {}));
     return id;
   }
 
-  updateAsset(id: string, asset: Record<string, unknown>) {
-    this.db.prepare(`UPDATE asset_instances SET quantity=?,status='active',missing_count=0,last_seen_at=?,provider_payload_json=? WHERE id=?`)
-      .run(asset.quantity ?? 1, new Date().toISOString(), JSON.stringify(asset.payload ?? {}), id);
+  /**
+   * `locationId` is applied only when the caller resolved a real location. The public
+   * inventory connector hardcodes `locationKey='Steam Inventory'`, so blindly writing it back
+   * would undo the storage locations the Game Coordinator sync had assigned.
+   */
+  updateAsset(id: string, asset: Record<string, unknown>, locationId?: string) {
+    this.db.prepare(`UPDATE asset_instances SET quantity=?,location_id=COALESCE(?,location_id),status='active',missing_count=0,last_seen_at=?,provider_payload_json=? WHERE id=?`)
+      .run(asset.quantity ?? 1, locationId ?? null, new Date().toISOString(), JSON.stringify(asset.payload ?? {}), id);
   }
   markMissing(id: string, count: number, depart: boolean) {
     this.db.prepare('UPDATE asset_instances SET missing_count=?,status=? WHERE id=?').run(count, depart ? 'departed' : 'missing_review', id);
   }
 
   addIssue(input: Omit<ReconciliationIssue, 'id' | 'createdAt' | 'status'>) {
-    const exists = this.db.prepare("SELECT id FROM reconciliation_issues WHERE asset_id=? AND kind=? AND status='open'").get(input.assetId ?? null, input.kind);
+    // `asset_id = ?` never matches when the id is NULL (SQL NULL is not equal to anything),
+    // so account-scoped issues would be inserted again on every sync. `IS` does compare NULLs.
+    const exists = this.db.prepare("SELECT id FROM reconciliation_issues WHERE asset_id IS ? AND kind=? AND status='open'").get(input.assetId ?? null, input.kind);
     if (exists) return;
     this.db.prepare(`INSERT INTO reconciliation_issues(id,account_id,asset_id,kind,title,detail,confidence,status,created_at)
       VALUES(?,?,?,?,?,?,?,'open',?)`).run(randomUUID(), input.accountId ?? null, input.assetId ?? null, input.kind, input.title, input.detail, input.confidence, new Date().toISOString());
@@ -277,20 +357,43 @@ export class AppDatabase {
     }));
   }
 
-  addManualEvent(input: ManualLedgerInput) {
-    const sourceKey = `manual:${randomUUID()}`; const catalogId = this.upsertCatalog({ marketHashName: input.marketHashName, displayName: input.marketHashName, category: inferCategory(input.marketHashName) });
+  /**
+   * `cost_basis_minor` holds the TOTAL acquisition cost of the whole holding, not the unit
+   * cost — see `ManualLedgerInput.amountMinor` and the note in `shared/types.ts`. P&L is
+   * therefore always `unitPrice * quantity - costBasisMinor`, and the aggregation in
+   * `dashboard()` and `listPortfolios()` multiplies value by quantity but not cost.
+   *
+   * `sourceKey` is UNIQUE to make backfills idempotent, so it must be derived from the input
+   * rather than random: a random key turns re-importing the same spreadsheet into a duplicate
+   * of every transaction.
+   */
+  addManualEvent(input: ManualLedgerInput, sourceKey?: string) {
+    const key = sourceKey ?? `manual:${deterministicImportKey('manual-event', [input.accountId, input.type, input.marketHashName, input.occurredAt, input.amountMinor])}`;
+    const catalogId = this.upsertCatalog({ marketHashName: input.marketHashName, displayName: input.marketHashName, category: inferCategory(input.marketHashName) });
     const eventId = randomUUID(); const now = new Date().toISOString();
     const transaction = this.db.transaction(() => {
-      this.db.prepare(`INSERT INTO ledger_events(id,account_id,type,source,source_key,occurred_at,amount_minor,currency,title,note,created_at)
-        VALUES(?,?,?,'manual',?,?,?,?,?,?,?)`).run(eventId, input.accountId, input.type, sourceKey, input.occurredAt, input.amountMinor, input.currency, input.marketHashName, input.note ?? null, now);
+      this.db.prepare(`INSERT OR IGNORE INTO ledger_events(id,account_id,type,source,source_key,occurred_at,amount_minor,currency,title,note,created_at)
+        VALUES(?,?,?,'manual',?,?,?,?,?,?,?)`).run(eventId, input.accountId, input.type, key, input.occurredAt, input.amountMinor, input.currency, input.marketHashName, input.note ?? null, now);
+      const insertedId = this.db.prepare('SELECT id FROM ledger_events WHERE source_key=?').get(key) as { id: string };
       let assetId: string | null = null;
-      if (!['market_sale', 'transfer'].includes(input.type)) {
+      // Basis relieved by the event: for an acquisition that is the amount paid, for a sale
+      // or transfer it is the cost basis of the holding that leaves the portfolio. Recording
+      // the sale amount as the basis of a sale would make realized P&L identically zero.
+      let relievedBasis = input.amountMinor;
+      if (['market_sale', 'transfer'].includes(input.type)) {
+        const holding = this.db.prepare(`SELECT ai.id,ai.cost_basis_minor FROM asset_instances ai
+          JOIN catalog_items c ON c.id=ai.catalog_item_id
+          WHERE ai.account_id=? AND c.market_hash_name=? AND ai.status!='departed' ORDER BY ai.quantity DESC LIMIT 1`)
+          .get(input.accountId, input.marketHashName) as { id: string; cost_basis_minor: number } | undefined;
+        if (holding) { assetId = holding.id; relievedBasis = Number(holding.cost_basis_minor); }
+        else relievedBasis = 0;
+      } else {
         assetId = this.insertAsset(input.accountId, catalogId, { steamAssetId: `manual-${randomUUID()}`, classId: '', instanceId: '', quantity: input.quantity,
           acquiredAt: input.occurredAt, acquisitionSource: input.type });
         this.db.prepare(`UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,confidence=1 WHERE id=?`).run(input.amountMinor, input.amountMinor, assetId);
       }
       this.db.prepare(`INSERT INTO transaction_lines(id,event_id,asset_id,catalog_item_id,direction,quantity,cost_basis_minor,fair_value_minor,currency)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(randomUUID(), eventId, assetId, catalogId, input.type === 'market_sale' ? 'out' : 'in', input.quantity, input.amountMinor, input.amountMinor, input.currency);
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(randomUUID(), insertedId.id, assetId, catalogId, input.type === 'market_sale' ? 'out' : 'in', input.quantity, relievedBasis, input.amountMinor, input.currency);
     });
     transaction();
   }
@@ -343,7 +446,16 @@ export class AppDatabase {
     const totalValueMinor = holdings.reduce((sum, item) => sum + item.currentValueMinor * item.quantity, 0);
     const costBasisMinor = holdings.reduce((sum, item) => sum + item.costBasisMinor, 0);
     const coveredValue = holdings.filter((item) => item.costBasisMinor > 0).reduce((sum, item) => sum + item.currentValueMinor * item.quantity, 0);
-    const realized = this.db.prepare("SELECT COALESCE(SUM(amount_minor),0) value FROM ledger_events WHERE type='market_sale'").get() as { value: number };
+    // Realized P&L is proceeds MINUS the cost basis that the sale relieved — summing
+    // `amount_minor` alone reported gross revenue as profit. Both figures are filtered by
+    // the display currency: the private-history connector emits EUR, USD and GBP events and
+    // adding those together produced a number that meant nothing. Sales whose basis could not
+    // be resolved are counted separately rather than silently inflating the result.
+    const realized = this.db.prepare(`SELECT
+        COALESCE(SUM(CASE WHEN tl.cost_basis_minor>0 THEN le.amount_minor - tl.cost_basis_minor END),0) profitMinor,
+        COALESCE(SUM(CASE WHEN tl.cost_basis_minor=0 THEN 1 ELSE 0 END),0) unpricedCount
+      FROM ledger_events le JOIN transaction_lines tl ON tl.event_id=le.id
+      WHERE le.type='market_sale' AND le.currency=?`).get(settings.currency) as { profitMinor: number; unpricedCount: number };
     const issues = this.db.prepare("SELECT COUNT(*) count FROM reconciliation_issues WHERE status='open'").get() as { count: number };
     const timelineRows = this.db.prepare('SELECT observed_at,value_minor,deposits_minor,pnl_minor FROM valuation_snapshots ORDER BY observed_at').all() as Array<Record<string, unknown>>;
     const categoryMap = new Map<string, number>();
@@ -354,7 +466,7 @@ export class AppDatabase {
     const now = new Date().toISOString();
     return {
       currency: settings.currency, totalValueMinor, costBasisMinor, unrealizedPnlMinor: totalValueMinor - costBasisMinor,
-      realizedPnlMinor: Number(realized.value), coveragePercent: totalValueMinor ? (coveredValue / totalValueMinor) * 100 : 0,
+      realizedPnlMinor: Number(realized.profitMinor), realizedUnpricedCount: Number(realized.unpricedCount), coveragePercent: totalValueMinor ? (coveredValue / totalValueMinor) * 100 : 0,
       change24hPercent: 0, change7dPercent: 0, holdingsCount: holdings.length, issuesCount: Number(issues.count),
       timeline: timelineRows.length ? timelineRows.map((row) => ({ at: String(row.observed_at), valueMinor: Number(row.value_minor), depositsMinor: Number(row.deposits_minor), pnlMinor: Number(row.pnl_minor) })) : [{ at: now, valueMinor: totalValueMinor, depositsMinor: costBasisMinor, pnlMinor: totalValueMinor - costBasisMinor }],
       allocation: [...categoryMap.entries()].map(([name, valueMinor], index) => ({ name, valueMinor, color: colors[index % colors.length]! })),
@@ -380,8 +492,11 @@ export class AppDatabase {
     ] as const;
     for (const [name, category, collection, rarity, value, cost] of examples) {
       const catalogId = this.upsertCatalog({ marketHashName: name, displayName: name, category, collection, rarity });
-      const assetId = this.insertAsset(account.id, catalogId, { steamAssetId: `demo-${randomUUID()}`, classId: 'demo', instanceId: '0', quantity: name.includes('Case') ? 120 : 1, acquisitionSource: 'manual' });
-      this.db.prepare('UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,confidence=1 WHERE id=?').run(cost, cost, assetId);
+      const quantity = name.includes('Case') ? 120 : 1;
+      const assetId = this.insertAsset(account.id, catalogId, { steamAssetId: `demo-${randomUUID()}`, classId: 'demo', instanceId: '0', quantity, acquisitionSource: 'manual' });
+      // `value` is the unit price, `cost` the unit cost; `cost_basis_minor` stores the TOTAL for
+      // the holding, so the basis is scaled by the quantity here.
+      this.db.prepare('UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,confidence=1 WHERE id=?').run(cost * quantity, cost * quantity, assetId);
       this.insertPriceQuote(catalogId, { provider: 'steam', priceMinor: value, currency: 'EUR', originalPriceMinor: value, originalCurrency: 'EUR', fxRate: 1, observedAt: new Date().toISOString(), quality: 'live' });
     }
     this.savePortfolio({ id: randomUUID(), name: 'Long-term holds', description: 'Core collection and investment positions', color: '#8b5cf6', rules: [{ field: 'category', operator: 'equals', value: 'Rifle' }], manualAssetIds: [] });
