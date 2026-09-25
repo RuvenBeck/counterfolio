@@ -17,6 +17,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # CI already gates on this, but a tag can be pushed from a tree that never went through
+      # the PR checks, and a release should never ship a package that does not typecheck.
+      - run: npm run typecheck
       - run: npm test
       - run: npm run package:win
       - name: Create checksums
