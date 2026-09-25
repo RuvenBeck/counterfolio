@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package:win": "npm run build && electron-builder --win nsis portable",
+    "package:win": "npm run build && electron-builder --win nsis portable --publish never",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
