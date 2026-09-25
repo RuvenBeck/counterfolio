@@ -92,16 +92,50 @@ export class SyncService {
     return { imported: events.length, skipped };
   }
 
+  /**
+   * Prices one batch of catalog items, most valuable first, and advances the cursor.
+   *
+   * The previous version asked for `listCatalogForPricing(50)` — alphabetically first — every
+   * cycle, and the providers sliced their request list to 50 as well. Every item past that
+   * point was therefore valued at its cost basis forever, which for a skin tracker defeats the
+   * purpose. The cursor walks the value-ordered list so each cycle covers a different slice and
+   * the whole inventory is priced within a few cycles, while any single request stays small
+   * enough to keep the rate limits the README warns about.
+   */
   async syncPrices() {
-    const settings = this.db.getSettings(); const catalog = this.db.listCatalogForPricing(50); const names = catalog.map((item) => item.marketHashName);
-    for (const providerId of settings.providerPriority) {
-      const provider = this.priceProviders.get(providerId); if (!provider) continue;
-      try {
-        const quotes = await provider.getCurrentQuotes({ marketHashNames: names, currency: settings.currency });
-        const catalogMap = new Map(catalog.map((item) => [item.marketHashName, item.id]));
-        for (const quote of quotes) { const id = catalogMap.get(quote.marketHashName); if (id) this.db.insertPriceQuote(id, quote); }
-      } catch { /* next provider remains available; UI exposes staleness */ }
+    const settings = this.db.getSettings();
+    const batchSize = Math.min(Math.max(settings.pricingBatchSize, 5), 200);
+    const catalog = this.db.listCatalogForPricing(batchSize, settings.pricingCursor ?? undefined);
+    const warnings: string[] = [];
+    let priced = 0;
+    if (catalog.length) {
+      const names = catalog.map((item) => item.marketHashName);
+      const catalogMap = new Map(catalog.map((item) => [item.marketHashName, item.id]));
+      for (const providerId of settings.providerPriority) {
+        const provider = this.priceProviders.get(providerId); if (!provider) continue;
+        try {
+          const quotes = await provider.getCurrentQuotes({ marketHashNames: names, currency: settings.currency });
+          for (const quote of quotes) { const id = catalogMap.get(quote.marketHashName); if (id) { this.db.insertPriceQuote(id, quote); priced += 1; } }
+        } catch (error) { warnings.push(`${providerId}: ${error instanceof Error ? error.message : String(error)}`); }
+      }
     }
+    // Reaching the end of the list wraps back to the start on the next run.
+    const exhausted = catalog.length < batchSize;
+    this.db.setSettings({ ...settings, pricingCursor: exhausted ? null : catalog[catalog.length - 1]!.marketHashName });
+    const outstanding = exhausted ? 0 : this.db.countCatalogNeedingPrice(settings.currency, catalog[catalog.length - 1]!.marketHashName);
+    if (outstanding) warnings.push(`${outstanding} items still waiting for a price quote`);
     this.db.createSnapshot();
+    return { requested: catalog.length, priced, warnings };
+  }
+
+  /** Price refresh for every own account; watch accounts are priced as part of the global batch. */
+  async syncPrivateAndStorage() {
+    const results: string[] = [];
+    for (const account of this.db.listAccounts()) {
+      if (!account.privateConnectorEnabled || !this.privateSteam.hasSession(account)) continue;
+      try { await this.syncPrivateHistory(account.id); results.push(`${account.displayName}: private history`); } catch (error) { results.push(`${account.displayName}: ${error instanceof Error ? error.message : String(error)}`); }
+      try { await this.syncStorageUnits(account.id); } catch (error) { results.push(`${account.displayName}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    return results;
   }
 }

@@ -83,6 +83,7 @@ app.whenReady().then(() => {
   ]);
   const sync = new SyncService(db, publicInventory, privateSteam, gameCoordinator, providers); const exports = new ExportService(db, databasePath, pendingRestorePath);
   const scheduler = new Scheduler(db, sync); registerIpc({ db, sync, privateSteam, secrets, exports, scheduler }); scheduler.start();
+  scheduler.runOnce();
   createWindow(); createTray();
   app.on('activate', () => mainWindow?.show());
   app.on('before-quit', () => { isQuitting = true; scheduler.stop(); db.close(); });

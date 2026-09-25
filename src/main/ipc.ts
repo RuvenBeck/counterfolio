@@ -11,7 +11,8 @@ import type { Scheduler } from '@/main/services/scheduler';
 const steamIdSchema = z.string().regex(/^7656119\d{10}$/i, 'Enter a valid SteamID64');
 const settingsSchema = z.object({ language: z.enum(['de','en']), currency: z.string().length(3), theme: z.enum(['dark','light','system']), startWithWindows: z.boolean(),
   publicSyncMinutes: z.number().min(5).max(1440), privateSyncMinutes: z.number().min(15).max(10080), priceSyncMinutes: z.number().min(15).max(1440),
-  storageSyncHours: z.number().min(1).max(720), providerPriority: z.array(z.string()), privateConnectorAcknowledged: z.boolean() });
+  storageSyncHours: z.number().min(1).max(720), providerPriority: z.array(z.string()), privateConnectorAcknowledged: z.boolean(),
+  pricingCursor: z.string().nullable(), pricingBatchSize: z.number().int().min(5).max(200) });
 
 export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateSteam: PrivateSteamConnector; secrets: SecretStore; exports: ExportService; scheduler: Scheduler }) {
   const { db, sync, privateSteam, secrets, exports, scheduler } = deps;
@@ -28,6 +29,8 @@ export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateS
     if (account) secrets.removePrefix(`steam:${account.steamId}:`);
   });
   ipcMain.handle(IPC.syncAccount, (_, id: string) => sync.syncAccount(z.string().uuid().parse(id)));
+  ipcMain.handle(IPC.syncPrices, () => sync.syncPrices());
+  ipcMain.handle(IPC.syncPrivate, () => sync.syncPrivateAndStorage());
   ipcMain.handle(IPC.beginQr, () => privateSteam.beginQrLogin());
   ipcMain.handle(IPC.pollQr, async (_, sessionId: string) => {
     const result = await privateSteam.pollQrLogin(z.string().uuid().parse(sessionId));

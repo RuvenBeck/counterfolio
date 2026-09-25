@@ -131,6 +131,14 @@ export interface AppSettings {
   storageSyncHours: number;
   providerPriority: string[];
   privateConnectorAcknowledged: boolean;
+  /**
+   * Items are priced in batches ordered by inventory value, cheapest last. This holds the
+   * `market_hash_name` the last run stopped after, so the next run resumes there instead of
+   * re-pricing the same first page and never reaching the rest of the inventory.
+   */
+  pricingCursor: string | null;
+  /** Distinct items requested per provider per cycle. Kept low on purpose: each is a request. */
+  pricingBatchSize: number;
 }
 
 export interface ManualLedgerInput {
@@ -164,6 +172,10 @@ export interface AppApi {
   addWatchAccount: (steamId: string, displayName?: string) => Promise<SteamAccount>;
   removeAccount: (id: string) => Promise<void>;
   syncAccount: (id: string) => Promise<SyncResult>;
+  /** Prices one batch of the inventory, most valuable items first. */
+  syncPrices: () => Promise<{ requested: number; priced: number; warnings: string[] }>;
+  /** Private market/inventory history and storage units for every connected own account. */
+  syncPrivateAndStorage: () => Promise<string[]>;
   beginQrLogin: () => Promise<{ sessionId: string; qrUrl: string }>;
   pollQrLogin: (sessionId: string) => Promise<{ status: 'pending' | 'approved' | 'expired'; account?: SteamAccount }>;
   listHoldings: () => Promise<Holding[]>;

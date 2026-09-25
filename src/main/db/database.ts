@@ -10,7 +10,8 @@ import type {
 const DEFAULT_SETTINGS: AppSettings = {
   language: 'de', currency: 'EUR', theme: 'dark', startWithWindows: false,
   publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24,
-  providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false
+  providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false,
+  pricingCursor: null, pricingBatchSize: 25
 };
 
 const SCHEMA_VERSION = 2;
@@ -164,18 +165,47 @@ export class AppDatabase {
     return settings;
   }
 
-  listAccounts(): SteamAccount[] {
-    const currency = this.getSettings().currency;
-    const rows = this.db.prepare(`
-      WITH latest AS (
-        SELECT pq.catalog_item_id, pq.price_minor, ROW_NUMBER() OVER(PARTITION BY pq.catalog_item_id ORDER BY pq.observed_at DESC) rn
+  /**
+   * CTE that resolves the price a holding should be valued at.
+   *
+   * The previous version ranked quotes by recency alone, with no provider in the partition
+   * key, so the winner was simply whichever provider wrote last — not the one the user put
+   * first in `providerPriority`. The dashboard and the account list therefore could disagree
+   * about the value of the same item, and a provider outage or price spike leaked straight
+   * into the valuation. Recency now only breaks ties *within* a provider.
+   *
+   * Expects two bound parameters: the JSON array of provider ids, then the currency.
+   */
+  private static latestQuoteCte() {
+    return `
+      WITH priority AS (SELECT value provider, CAST(key AS INTEGER) rank FROM json_each(?)),
+      per_provider AS (
+        SELECT pq.catalog_item_id, pq.provider, pq.price_minor, pq.quality, pq.observed_at,
+          ROW_NUMBER() OVER (PARTITION BY pq.catalog_item_id, pq.provider ORDER BY pq.observed_at DESC) rn
         FROM price_quotes pq WHERE pq.currency = ?
-      )
+      ),
+      latest AS (
+        SELECT pp.catalog_item_id, pp.price_minor, pp.provider, pp.quality,
+          ROW_NUMBER() OVER (
+            PARTITION BY pp.catalog_item_id
+            ORDER BY COALESCE((SELECT rank FROM priority WHERE priority.provider = pp.provider), 999), pp.observed_at DESC
+          ) pick
+        FROM per_provider pp WHERE pp.rn = 1
+      )`;
+  }
+
+  /** Arguments for `latestQuoteCte`, in order. */
+  private quoteParams(settings: AppSettings) { return [JSON.stringify(settings.providerPriority), settings.currency] as const; }
+
+  listAccounts(): SteamAccount[] {
+    const settings = this.getSettings();
+    const rows = this.db.prepare(`
+      ${AppDatabase.latestQuoteCte()}
       SELECT a.*, COUNT(ai.id) item_count,
         COALESCE(SUM(COALESCE(l.price_minor, ai.acquisition_fair_value_minor, ai.cost_basis_minor) * ai.quantity),0) value_minor
       FROM steam_accounts a LEFT JOIN asset_instances ai ON ai.account_id=a.id AND ai.status='active'
-      LEFT JOIN latest l ON l.catalog_item_id=ai.catalog_item_id AND l.rn=1 GROUP BY a.id ORDER BY a.created_at
-    `).all(currency) as Record<string, unknown>[];
+      LEFT JOIN latest l ON l.catalog_item_id=ai.catalog_item_id AND l.pick=1 GROUP BY a.id ORDER BY a.created_at
+    `).all(...this.quoteParams(settings)) as Record<string, unknown>[];
     return rows.map((row) => ({
       id: String(row.id), steamId: String(row.steam_id), displayName: String(row.display_name), kind: row.kind as 'own' | 'watch',
       avatarUrl: row.avatar_url ? String(row.avatar_url) : undefined, privateConnectorEnabled: Boolean(row.private_connector_enabled),
@@ -333,17 +363,15 @@ export class AppDatabase {
   }
 
   listHoldings(): Holding[] {
-    const currency = this.getSettings().currency;
+    const settings = this.getSettings(); const currency = settings.currency;
     const rows = this.db.prepare(`
-      WITH latest AS (
-        SELECT pq.*, ROW_NUMBER() OVER(PARTITION BY catalog_item_id ORDER BY observed_at DESC) rn FROM price_quotes pq WHERE currency=?
-      )
+      ${AppDatabase.latestQuoteCte()}
       SELECT ai.*,a.display_name account_name,c.market_hash_name,c.display_name,c.category,c.collection_name,c.rarity,c.icon_url,
         sl.name location_name,l.price_minor,l.provider,l.quality FROM asset_instances ai
       JOIN steam_accounts a ON a.id=ai.account_id JOIN catalog_items c ON c.id=ai.catalog_item_id
-      LEFT JOIN storage_locations sl ON sl.id=ai.location_id LEFT JOIN latest l ON l.catalog_item_id=c.id AND l.rn=1
+      LEFT JOIN storage_locations sl ON sl.id=ai.location_id LEFT JOIN latest l ON l.catalog_item_id=c.id AND l.pick=1
       WHERE ai.status!='departed' ORDER BY COALESCE(l.price_minor,ai.acquisition_fair_value_minor,ai.cost_basis_minor) * ai.quantity DESC
-    `).all(currency) as Record<string, unknown>[];
+    `).all(...this.quoteParams(settings)) as Record<string, unknown>[];
     return rows.map((row) => ({
       id: String(row.id), accountId: String(row.account_id), accountName: String(row.account_name), steamAssetId: row.steam_asset_id ? String(row.steam_asset_id) : undefined,
       marketHashName: String(row.market_hash_name), displayName: String(row.display_name), iconUrl: row.icon_url ? String(row.icon_url) : undefined,
@@ -403,9 +431,82 @@ export class AppDatabase {
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), catalogId, quote.provider, quote.priceMinor, quote.currency, quote.originalPriceMinor, quote.originalCurrency,
         quote.fxRate, quote.observedAt, quote.quality, JSON.stringify(quote.metadata ?? {}));
   }
-  listCatalogForPricing(limit = 50) {
-    return this.db.prepare(`SELECT DISTINCT c.id,c.market_hash_name marketHashName FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id
-      WHERE ai.status='active' ORDER BY c.market_hash_name LIMIT ?`).all(limit) as Array<{ id: string; marketHashName: string }>;
+  /**
+   * Catalog items that still need a price quote, most valuable holding first.
+   *
+   * Previously this was `ORDER BY market_hash_name LIMIT 50`, and the providers sliced their
+   * request list to 50 as well, so every item past the fiftieth alphabet entry was silently
+   * valued at its cost basis. Ordering by inventory value means the expensive skins are priced
+   * in the first run and the cheap ones fill in over subsequent ones, which keeps each request
+   * small without ever leaving the valuable part of the portfolio unpriced.
+   *
+   * `afterMarketHashName` is the cursor: the caller persists it and the next run continues
+   * after the last item it priced, wrapping once the end is reached.
+   */
+  listCatalogForPricing(limit: number, afterMarketHashName?: string) {
+    return this.db.prepare(`
+      SELECT c.id, c.market_hash_name marketHashName,
+        COALESCE(SUM((SELECT l.price_minor FROM price_quotes l WHERE l.catalog_item_id=c.id AND l.currency=?
+          ORDER BY l.observed_at DESC LIMIT 1) * ai.quantity), 0) inventory_value,
+        COALESCE(SUM(ai.cost_basis_minor), 0) basis_minor
+      FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
+      WHERE (? IS NULL OR c.market_hash_name > ?)
+      GROUP BY c.id
+      ORDER BY inventory_value DESC, c.market_hash_name
+      LIMIT ?`).all(this.getSettings().currency, afterMarketHashName ?? null, afterMarketHashName ?? null, limit) as Array<{ id: string; marketHashName: string; inventory_value: number }>;
+  }
+
+  /** Active catalog items after `afterMarketHashName` that still have no quote in `currency`. */
+  countCatalogNeedingPrice(currency: string, afterMarketHashName?: string) {
+    const row = this.db.prepare(`SELECT COUNT(*) count FROM (
+        SELECT DISTINCT c.id FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
+        WHERE (? IS NULL OR c.market_hash_name > ?)
+          AND NOT EXISTS (SELECT 1 FROM price_quotes pq WHERE pq.catalog_item_id=c.id AND pq.currency=?))`)
+      .get(afterMarketHashName ?? null, afterMarketHashName ?? null, currency) as { count: number };
+    return Number(row.count);
+  }
+
+  /**
+   * Total portfolio value recorded no later than `at`, from the valuation snapshot series.
+   * Returns undefined when the series has nothing that old, so callers can distinguish
+   * "unchanged" from "no data yet" instead of reporting a flat 0% change.
+   */
+  valueAtOrBefore(currency: string, at: string) {
+    const row = this.db.prepare('SELECT value_minor FROM valuation_snapshots WHERE currency=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1')
+      .get(currency, at) as { value_minor: number } | undefined;
+    return row ? Number(row.value_minor) : undefined;
+  }
+
+  /**
+   * Largest price movers over the last `hours`, computed from the append-only `price_quotes`
+   * history. Only items with a quote on both sides of the window qualify, so an item that just
+   * appeared does not show up as a 100% gain. Providers are still ranked by `providerPriority`
+   * on both reads, so a change is never an artefact of switching source.
+   */
+  listMovers(hours: number, limit = 6) {
+    const settings = this.getSettings();
+    const since = new Date(Date.now() - hours * 3_600_000).toISOString();
+    const rows = this.db.prepare(`
+      WITH priority AS (SELECT value provider, CAST(key AS INTEGER) rank FROM json_each(?)),
+      pick AS (
+        SELECT pq.catalog_item_id, pq.price_minor,
+          ROW_NUMBER() OVER (PARTITION BY pq.catalog_item_id
+            ORDER BY COALESCE((SELECT rank FROM priority WHERE priority.provider = pq.provider), 999), pq.observed_at DESC) rn
+        FROM price_quotes pq WHERE pq.currency=?
+      ),
+      current_price AS (SELECT catalog_item_id, price_minor FROM pick WHERE rn=1),
+      prior_price AS (
+        SELECT catalog_item_id, price_minor, ROW_NUMBER() OVER (PARTITION BY catalog_item_id ORDER BY observed_at DESC) rn
+        FROM price_quotes WHERE currency=? AND observed_at<=?
+      )
+      SELECT c.display_name name, cp.price_minor current_price, pp.price_minor prior_price
+      FROM current_price cp JOIN prior_price pp ON pp.catalog_item_id=cp.catalog_item_id AND pp.rn=1
+      JOIN catalog_items c ON c.id=cp.catalog_item_id
+      WHERE pp.price_minor>0`).all(JSON.stringify(settings.providerPriority), settings.currency, settings.currency, since) as Array<{ name: string; current_price: number; prior_price: number }>;
+    return rows
+      .map((row) => ({ name: String(row.name), valueMinor: Number(row.current_price), changePercent: ((Number(row.current_price) - Number(row.prior_price)) / Number(row.prior_price)) * 100 }))
+      .sort((a, b) => Math.abs(b.changePercent) - Math.abs(a.changePercent))
+      .slice(0, limit);
   }
 
   listPortfolios(): Portfolio[] {
@@ -464,13 +565,21 @@ export class AppDatabase {
     const activity = (this.db.prepare('SELECT id,type,title,occurred_at,amount_minor FROM ledger_events ORDER BY occurred_at DESC LIMIT 8').all() as Record<string, unknown>[])
       .map((row) => ({ id: String(row.id), type: row.type as DashboardData['activity'][number]['type'], title: String(row.title), at: String(row.occurred_at), valueMinor: Number(row.amount_minor) }));
     const now = new Date().toISOString();
+    // 24h/7d change comes from the valuation snapshot series and movers from the price
+    // history; both fields were hardcoded 0 even though the data to compute them was being
+    // written to disk on every cycle. Without an older snapshot the change stays 0, which now
+    // means "no history yet" rather than a silently wrong number.
+    const changeOver = (hours: number) => {
+      const then = this.valueAtOrBefore(settings.currency, new Date(Date.now() - hours * 3_600_000).toISOString());
+      return then && then > 0 ? ((totalValueMinor - then) / then) * 100 : 0;
+    };
     return {
       currency: settings.currency, totalValueMinor, costBasisMinor, unrealizedPnlMinor: totalValueMinor - costBasisMinor,
       realizedPnlMinor: Number(realized.profitMinor), realizedUnpricedCount: Number(realized.unpricedCount), coveragePercent: totalValueMinor ? (coveredValue / totalValueMinor) * 100 : 0,
-      change24hPercent: 0, change7dPercent: 0, holdingsCount: holdings.length, issuesCount: Number(issues.count),
+      change24hPercent: changeOver(24), change7dPercent: changeOver(24 * 7), holdingsCount: holdings.length, issuesCount: Number(issues.count),
       timeline: timelineRows.length ? timelineRows.map((row) => ({ at: String(row.observed_at), valueMinor: Number(row.value_minor), depositsMinor: Number(row.deposits_minor), pnlMinor: Number(row.pnl_minor) })) : [{ at: now, valueMinor: totalValueMinor, depositsMinor: costBasisMinor, pnlMinor: totalValueMinor - costBasisMinor }],
       allocation: [...categoryMap.entries()].map(([name, valueMinor], index) => ({ name, valueMinor, color: colors[index % colors.length]! })),
-      movers: holdings.slice(0, 5).map((item) => ({ name: item.displayName, changePercent: 0, valueMinor: item.currentValueMinor })), activity
+      movers: this.listMovers(24), activity
     };
   }
 

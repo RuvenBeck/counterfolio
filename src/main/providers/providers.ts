@@ -21,7 +21,10 @@ export class SteamPriceProvider implements PriceProvider {
   constructor(private readonly fx: FxService) {}
   async getCurrentQuotes(request: PriceRequest) {
     const results: PriceQuoteResult[] = [];
-    for (const marketHashName of request.marketHashNames.slice(0, 50)) {
+    // How many items a cycle covers is the caller's decision (SyncService.syncPrices batches by
+    // inventory value). This adapter used to slice the list to 50 as a second, invisible cap
+    // on top of that, which meant any item past the fiftieth was never priced.
+    for (const marketHashName of request.marketHashNames) {
       const url = new URL('https://steamcommunity.com/market/priceoverview/');
       url.searchParams.set('appid', '730'); url.searchParams.set('currency', '3'); url.searchParams.set('market_hash_name', marketHashName);
       const response = await fetch(url, { headers: { 'User-Agent': 'Counterfolio/0.1' }, signal: AbortSignal.timeout(15_000) });
@@ -48,7 +51,7 @@ export class CsfloatPriceProvider implements PriceProvider {
   async getCurrentQuotes(request: PriceRequest) {
     const key = this.secrets.get('provider:csfloat'); if (!key) return [];
     const results: PriceQuoteResult[] = [];
-    for (const marketHashName of request.marketHashNames.slice(0, 50)) {
+    for (const marketHashName of request.marketHashNames) {
       const url = new URL('https://csfloat.com/api/v1/listings'); url.searchParams.set('market_hash_name', marketHashName);
       url.searchParams.set('limit', '10'); url.searchParams.set('sort_by', 'lowest_price'); url.searchParams.set('type', 'buy_now');
       const response = await fetch(url, { headers: { Authorization: key }, signal: AbortSignal.timeout(20_000) });
