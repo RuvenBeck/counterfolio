@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Boxes, Filter, Plus, Search } from 'lucide-react';
 import type { Holding, ManualLedgerInput, SteamAccount } from '@/shared/types';
 import { formatDate, formatMoney, pnlClass } from '../lib/format';
-import { Badge, Button, Card, EmptyState, Input, Label, Select } from './ui';
+import { Badge, Button, Card, EmptyState, Input, Field, Label, Select } from './ui';
 import { useToast } from './feedback';
 
 export function InventoryView({ holdings, accounts, currency, language, onAddManual }: {
@@ -114,12 +114,12 @@ function ManualForm({ accounts, currency, onCancel, onSubmit }: {
 
   return <Card className="p-4">
     <div className="grid grid-cols-[1fr_2fr_1fr_1fr_1.4fr_auto] items-end gap-3">
-      <div><Label>{t('fieldAccount')}</Label><Select className="mt-2" value={form.accountId} onChange={(event) => setForm({ ...form, accountId: event.target.value })}>
-        {accounts.map((account) => <option key={account.id} value={account.id}>{account.displayName}</option>)}</Select></div>
-      <div><Label>{t('fieldItem')}</Label><Input className="mt-2 w-full" value={form.marketHashName} onChange={(event) => setForm({ ...form, marketHashName: event.target.value })} /></div>
-      <div><Label>{t('fieldQuantity')}</Label><Input className="mt-2 w-full" type="number" min={1} value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} /></div>
-      <div><Label>{t('fieldTotal', { currency })}</Label><Input className="mt-2 w-full" inputMode="decimal" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></div>
-      <div><Label>{t('fieldDate')}</Label><Input className="mt-2 w-full" type="datetime-local" value={form.occurredAt} onChange={(event) => setForm({ ...form, occurredAt: event.target.value })} /></div>
+      <Field label={t('fieldAccount')}><Select value={form.accountId} onChange={(event) => setForm({ ...form, accountId: event.target.value })}>
+        {accounts.map((account) => <option key={account.id} value={account.id}>{account.displayName}</option>)}</Select></Field>
+      <Field label={t('fieldItem')}><Input className="w-full" value={form.marketHashName} onChange={(event) => setForm({ ...form, marketHashName: event.target.value })} /></Field>
+      <Field label={t('fieldQuantity')}><Input className="w-full" type="number" min={1} value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} /></Field>
+      <Field label={t('fieldTotal', { currency })}><Input className="w-full" inputMode="decimal" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></Field>
+      <Field label={t('fieldDate')}><Input className="w-full" type="datetime-local" value={form.occurredAt} onChange={(event) => setForm({ ...form, occurredAt: event.target.value })} /></Field>
       <div className="flex gap-2"><Button variant="ghost" onClick={onCancel}>{t('cancel')}</Button><Button disabled={invalid} loading={loading} onClick={() => void submit()}>{t('add')}</Button></div>
     </div>
     {error ? <p className="mt-3 text-xs text-rose-300">{error}</p> : null}

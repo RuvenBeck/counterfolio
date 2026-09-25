@@ -32,8 +32,8 @@ export function ReviewView({ issues, language, onResolve }: {
             <p className="mt-2 text-[11px] text-slate-700">{issue.kind} · {formatDate(issue.createdAt, language)}</p>
           </div>
           <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => void resolve(issue, 'resolved')}><Check className="size-4" />{t('save')}</Button>
-            <Button variant="ghost" onClick={() => void resolve(issue, 'ignored')}><X className="size-4" />{t('cancel')}</Button>
+            <Button variant="secondary" onClick={() => void resolve(issue, 'resolved')}><Check className="size-4" />{t('resolve')}</Button>
+            <Button variant="ghost" onClick={() => void resolve(issue, 'ignored')}><X className="size-4" />{t('ignore')}</Button>
           </div>
         </div>)
         : <EmptyState icon={<ShieldCheck />} title={t('everythingReconciled')} text={t('everythingReconciledText')} />}

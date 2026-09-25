@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { BriefcaseBusiness, Plus, Trash2 } from 'lucide-react';
 import type { Holding, Portfolio } from '@/shared/types';
 import { formatMoney, pnlClass } from '../lib/format';
-import { Badge, Button, Card, EmptyState, Input, Label, Select } from './ui';
+import { Badge, Button, Card, EmptyState, Input, Field, Label, Select } from './ui';
 import { useToast } from './feedback';
 import { useConfirm } from './ConfirmDialog';
 
@@ -37,9 +37,9 @@ export function PortfoliosView({ portfolios, holdings, currency, language, onSav
     </div>
 
     {creating ? <Card className="flex items-end gap-3 p-4">
-      <div className="flex-1"><Label>{t('portfolioName')}</Label><Input className="mt-2 w-full" value={name} onChange={(event) => setName(event.target.value)} autoFocus /></div>
-      <div className="flex-1"><Label>{t('categoryRule')}</Label><Select className="mt-2" value={category} onChange={(event) => setCategory(event.target.value)}>
-        <option value="">{t('manualOnly')}</option>{categories.map((item) => <option key={item}>{item}</option>)}</Select></div>
+      <div className="flex-1"><Field label={t('portfolioName')}><Input className="w-full" value={name} onChange={(event) => setName(event.target.value)} autoFocus /></Field></div>
+      <div className="flex-1"><Field label={t('categoryRule')}><Select value={category} onChange={(event) => setCategory(event.target.value)}>
+        <option value="">{t('manualOnly')}</option>{categories.map((item) => <option key={item}>{item}</option>)}</Select></Field></div>
       <Button variant="ghost" onClick={() => setCreating(false)}>{t('cancel')}</Button>
       <Button loading={saving} disabled={!name.trim()} onClick={() => void create()}>{t('create')}</Button>
     </Card> : null}

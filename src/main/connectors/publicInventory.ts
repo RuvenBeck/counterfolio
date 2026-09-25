@@ -1,4 +1,5 @@
 import type { SnapshotAsset } from '@/core/reconciliation';
+import { inferCategory } from '@/core/category';
 
 interface SteamAsset { assetid: string; classid: string; instanceid: string; amount: string }
 interface SteamDescription {
@@ -61,11 +62,5 @@ export class PublicInventoryConnector {
 }
 
 function tag(tags: SteamDescription['tags'], category: string) { return tags?.find((item) => item.category === category)?.localized_tag_name; }
-export function inferCategory(value: string) {
-  if (/case|capsule|container|package/i.test(value)) return 'Container';
-  if (/sticker/i.test(value)) return 'Sticker';
-  if (/knife|karambit|bayonet/i.test(value)) return 'Knife';
-  if (/gloves/i.test(value)) return 'Gloves';
-  if (/rifle|pistol|smg|sniper|shotgun|machinegun/i.test(value)) return 'Weapon';
-  return 'Other';
-}
+
+export { inferCategory };

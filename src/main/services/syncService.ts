@@ -98,14 +98,14 @@ export class SyncService {
    * The previous version asked for `listCatalogForPricing(50)` — alphabetically first — every
    * cycle, and the providers sliced their request list to 50 as well. Every item past that
    * point was therefore valued at its cost basis forever, which for a skin tracker defeats the
-   * purpose. The cursor walks the value-ordered list so each cycle covers a different slice and
-   * the whole inventory is priced within a few cycles, while any single request stays small
-   * enough to keep the rate limits the README warns about.
+   * purpose. The worklist is now ranked by staleness rather than by a cursor, so each cycle
+   * covers whichever items the last one did not, and any single request stays small enough to
+   * respect the rate limits the README warns about.
    */
   async syncPrices() {
     const settings = this.db.getSettings();
     const batchSize = Math.min(Math.max(settings.pricingBatchSize, 5), 200);
-    const catalog = this.db.listCatalogForPricing(batchSize, settings.pricingCursor ?? undefined);
+    const catalog = this.db.listCatalogForPricing(batchSize);
     const warnings: string[] = [];
     let priced = 0;
     if (catalog.length) {
@@ -119,10 +119,7 @@ export class SyncService {
         } catch (error) { warnings.push(`${providerId}: ${error instanceof Error ? error.message : String(error)}`); }
       }
     }
-    // Reaching the end of the list wraps back to the start on the next run.
-    const exhausted = catalog.length < batchSize;
-    this.db.setSettings({ ...settings, pricingCursor: exhausted ? null : catalog[catalog.length - 1]!.marketHashName });
-    const outstanding = exhausted ? 0 : this.db.countCatalogNeedingPrice(settings.currency, catalog[catalog.length - 1]!.marketHashName);
+    const outstanding = this.db.countCatalogNeedingPrice(settings.currency);
     if (outstanding) warnings.push(`${outstanding} items still waiting for a price quote`);
     this.db.createSnapshot();
     return { requested: catalog.length, priced, warnings };

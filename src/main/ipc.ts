@@ -12,7 +12,7 @@ const steamIdSchema = z.string().regex(/^7656119\d{10}$/i, 'Enter a valid SteamI
 const settingsSchema = z.object({ language: z.enum(['de','en']), currency: z.string().length(3), startWithWindows: z.boolean(),
   publicSyncMinutes: z.number().min(5).max(1440), privateSyncMinutes: z.number().min(15).max(10080), priceSyncMinutes: z.number().min(15).max(1440),
   storageSyncHours: z.number().min(1).max(720), providerPriority: z.array(z.string()), privateConnectorAcknowledged: z.boolean(),
-  pricingCursor: z.string().nullable(), pricingBatchSize: z.number().int().min(5).max(200) });
+  pricingBatchSize: z.number().int().min(5).max(200) });
 
 export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateSteam: PrivateSteamConnector; secrets: SecretStore; exports: ExportService; scheduler: Scheduler }) {
   const { db, sync, privateSteam, secrets, exports, scheduler } = deps;

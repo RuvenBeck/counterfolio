@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database, Download, FileJson, KeyRound, Languages, RotateCcw, Save, ShieldCheck, Timer, Trash2, Upload } from 'lucide-react';
 import type { AppSettings, ExportResult, ImportResult } from '@/shared/types';
-import { Badge, Button, Card, Input, Label, Select } from './ui';
+import { Badge, Button, Card, Field, Input, Label, Select } from './ui';
 import { useToast } from './feedback';
 import { useConfirm } from './ConfirmDialog';
 
@@ -80,6 +80,7 @@ export function SettingsView({ settings, onSave, onRefresh }: { settings: AppSet
         <div className="mt-5 grid grid-cols-2 gap-4">
           <Field label={t('language')}><Select value={draft.language} onChange={(event) => patch({ language: event.target.value as 'de' | 'en' })}><option value="de">Deutsch</option><option value="en">English</option></Select></Field>
           <Field label={t('currency')}><Select value={draft.currency} onChange={(event) => patch({ currency: event.target.value })}>{['EUR', 'USD', 'GBP', 'CHF'].map((option) => <option key={option}>{option}</option>)}</Select></Field>
+
           <label className="flex items-center justify-between rounded-xl border border-white/[.07] bg-black/10 px-3 text-xs text-slate-400">{t('startWithWindows')}
             <input type="checkbox" checked={draft.startWithWindows} onChange={(event) => patch({ startWithWindows: event.target.checked })} className="accent-violet-500" />
           </label>
@@ -144,9 +145,6 @@ export function SettingsView({ settings, onSave, onRefresh }: { settings: AppSet
 function SectionTitle({ icon, title, hint }: { icon: React.ReactNode; title: string; hint: string }) {
   return <div className="flex items-center gap-3">{icon}<div><h3 className="font-semibold text-white">{title}</h3><p className="mt-1 text-xs text-slate-500">{hint}</p></div></div>;
 }
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return <div><Label>{label}</Label><div className="mt-2">{children}</div>{hint ? <p className="mt-1.5 text-[11px] leading-4 text-slate-600">{hint}</p> : null}</div>;
-}
 function NumberField({ label, value, suffix, min, max, onChange }: { label: string; value: number; suffix: string; min: number; max: number; onChange: (value: number) => void }) {
   return <Field label={`${label} (${suffix})`}>
     <Input type="number" min={min} max={max} value={value} onChange={(event) => { const next = Number(event.target.value); if (Number.isFinite(next) && next >= min && next <= max) onChange(next); }} />
@@ -154,14 +152,14 @@ function NumberField({ label, value, suffix, min, max, onChange }: { label: stri
 }
 function KeyField({ label, value, placeholder, stored, onChange, onClear }: { label: string; value: string; placeholder: string; stored: boolean; onChange: (value: string) => void; onClear: () => void }) {
   const { t } = useTranslation();
-  return <div>
-    <div className="flex items-center justify-between">
-      <Label>{label}</Label>
+  return <Label>
+    <span className="flex items-center justify-between">
+      {label}
       <Badge tone={stored ? 'green' : 'neutral'}>{stored ? t('keyStored') : t('keyMissing')}</Badge>
-    </div>
-    <div className="mt-2 flex gap-2">
+    </span>
+    <span className="mt-2 flex gap-2">
       <Input type="password" className="flex-1" value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
       {stored ? <Button variant="ghost" aria-label={t('clearKey')} onClick={onClear}><Trash2 className="size-4" /></Button> : null}
-    </div>
-  </div>;
+    </span>
+  </Label>;
 }

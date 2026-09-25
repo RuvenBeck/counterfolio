@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeftRight, Plus, Save, Search, Trash2 } from 'lucide-react';
 import type { Holding, TradePlan, TradePlanSideItem } from '@/shared/types';
 import { formatMoney, pnlClass } from '../lib/format';
-import { Badge, Button, Card, EmptyState, Input, Label } from './ui';
+import { Badge, Button, Card, EmptyState, Input, Field, Label } from './ui';
 import { useToast } from './feedback';
 import { useConfirm } from './ConfirmDialog';
 
@@ -52,8 +52,8 @@ export function TradePlannerView({ plans, holdings, currency, language, onSave, 
     </div>
 
     <Card className="flex items-end gap-4 p-4">
-      <div className="flex-1"><Label>{t('planName')}</Label><Input className="mt-2 w-full" value={current.name} onChange={(event) => update({ name: event.target.value })} /></div>
-      <div className="w-44"><Label>{t('targetRoi')}</Label><Input className="mt-2 w-full" type="number" value={current.targetRoiPercent} onChange={(event) => update({ targetRoiPercent: Number(event.target.value) })} /></div>
+      <div className="flex-1"><Field label={t('planName')}><Input className="w-full" value={current.name} onChange={(event) => update({ name: event.target.value })} /></Field></div>
+      <div className="w-44"><Field label={t('targetRoi')}><Input className="w-full" type="number" value={current.targetRoiPercent} onChange={(event) => update({ targetRoiPercent: Number(event.target.value) })} /></Field></div>
       <div><Badge tone={roi >= current.targetRoiPercent ? 'green' : roi >= 0 ? 'amber' : 'red'}>{t('projectedRoi', { value: roi.toFixed(2) })}</Badge></div>
     </Card>
 
@@ -135,7 +135,7 @@ function TradeSide({ title, items, holdings, currency, language, onAdd, onChange
           <option value="">{t('searchHolding')}</option>
           {matches.map((item) => <option key={item.id} value={item.id}>{item.displayName} · ×{item.quantity}</option>)}
         </select>
-        <Button variant="secondary" className="h-9 px-3" disabled={!selection} onClick={add}><Plus className="size-4" /></Button>
+        <Button variant="secondary" className="h-9 px-3" disabled={!selection} onClick={add} aria-label={t('addToSide', { name: title })}><Plus className="size-4" /></Button>
       </div>
       {query && !matches.length ? <p className="mt-2 text-[11px] text-slate-600">{t('noSearchResult')}</p> : null}
     </div>
@@ -152,9 +152,9 @@ function TradeSide({ title, items, holdings, currency, language, onAdd, onChange
 }
 
 function MoneyField({ label, value, currency, onChange }: { label: string; value: number; currency: string; onChange: (value: number) => void }) {
-  return <Card className="p-4"><Label>{label} ({currency})</Label>
-    <Input className="mt-2 w-full" inputMode="decimal" value={(value / 100).toString()}
+  return <Card className="p-4"><Field label={`${label} (${currency})`}>
+    <Input className="w-full" inputMode="decimal" value={(value / 100).toString()}
       onChange={(event) => { const parsed = Number(event.target.value.replace(',', '.')); onChange(Number.isFinite(parsed) ? Math.round(parsed * 100) : 0); }} />
-  </Card>;
+  </Field></Card>;
 }
 const sum = (items: TradePlanSideItem[]) => items.reduce((total, item) => total + item.valueMinor * item.quantity, 0);

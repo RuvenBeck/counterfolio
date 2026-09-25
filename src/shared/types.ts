@@ -134,12 +134,10 @@ export interface AppSettings {
   providerPriority: string[];
   privateConnectorAcknowledged: boolean;
   /**
-   * Items are priced in batches ordered by inventory value, cheapest last. This holds the
-   * `market_hash_name` the last run stopped after, so the next run resumes there instead of
-   * re-pricing the same first page and never reaching the rest of the inventory.
+   * Items are priced in batches ranked by staleness, so the whole inventory keeps getting
+   * covered: never-quoted items first, most valuable first, then the ones that have gone
+   * longest without a refresh.
    */
-  pricingCursor: string | null;
-  /** Distinct items requested per provider per cycle. Kept low on purpose: each is a request. */
   pricingBatchSize: number;
 }
 

@@ -60,8 +60,12 @@ export class CsfloatPriceProvider implements PriceProvider {
       const rows = Array.isArray(body) ? body : body.data ?? []; const lowest = rows.map((row) => row.price).filter(Number.isFinite).sort((a, b) => a - b)[0];
       if (lowest) {
         const rate = await this.fx.rate('USD', request.currency);
-        results.push({ marketHashName, provider: this.id, priceMinor: Math.round(lowest * rate), currency: request.currency,
-          originalPriceMinor: lowest, originalCurrency: 'USD', fxRate: rate, observedAt: new Date().toISOString(), quality: 'live' });
+        // CSFloat reports prices in major units (dollars), not cents. This adapter treated the
+        // raw number as minor units, so every CSFloat quote came out a factor of 100 too small —
+        // and `originalPriceMinor` was wrong for the same reason.
+        const originalPriceMinor = Math.round(lowest * 100);
+        results.push({ marketHashName, provider: this.id, priceMinor: Math.round(originalPriceMinor * rate), currency: request.currency,
+          originalPriceMinor, originalCurrency: 'USD', fxRate: rate, observedAt: new Date().toISOString(), quality: 'live' });
       }
       await delay(350);
     }

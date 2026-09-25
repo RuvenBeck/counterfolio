@@ -50,10 +50,10 @@ const en = {
   youGive: 'You give', youReceive: 'You receive', cashGive: 'Cash you give', cashReceive: 'Cash you receive', fees: 'Fees',
   fairValueDiff: 'Fair value difference', fairValueDiffHint: 'Receive minus give and fees', savedPlans: 'Saved plans',
   searchHolding: 'Search your inventory…', emptySide: 'This side is empty', emptySideText: 'Select holdings to build the trade scenario.',
-  noSearchResult: 'No holding matches that search.', notes: 'Notes', untitledTrade: 'Untitled trade', deletePlanConfirm: 'Delete this plan?',
+  noSearchResult: 'No holding matches that search.', addToSide: 'Add {{name}} to this side', notes: 'Notes', untitledTrade: 'Untitled trade', deletePlanConfirm: 'Delete this plan?',
 
   reviewTitle: 'Review queue', reviewSubtitle: 'Counterfolio never silently invents ownership events. Ambiguous changes stay visible here.',
-  confidence: '{{value}}% confidence', everythingReconciled: 'Everything reconciled', everythingReconciledText: 'No inventory movements or missing cost data need your attention.',
+  resolve: 'Resolve', ignore: 'Ignore', confidence: '{{value}}% confidence', everythingReconciled: 'Everything reconciled', everythingReconciledText: 'No inventory movements or missing cost data need your attention.',
 
   settingsTitle: 'Settings & data', settingsSubtitle: 'Everything remains on this PC. Exports and backups never include encrypted secrets.',
   experience: 'Experience', experienceHint: 'Language, currency and Windows behavior.', language: 'Language', currency: 'Currency', startWithWindows: 'Start with Windows',
@@ -117,10 +117,10 @@ const de: Record<keyof typeof en, string> = {
   youGive: 'Du gibst', youReceive: 'Du erhältst', cashGive: 'Cash den du gibst', cashReceive: 'Cash den du erhältst', fees: 'Gebühren',
   fairValueDiff: 'Differenz im Fair Value', fairValueDiffHint: 'Erhalten minus Geben und Gebühren', savedPlans: 'Gespeicherte Pläne',
   searchHolding: 'Inventar durchsuchen…', emptySide: 'Diese Seite ist leer', emptySideText: 'Wähle Positionen, um das Trade-Szenario zu bauen.',
-  noSearchResult: 'Keine Position passt zur Suche.', notes: 'Notizen', untitledTrade: 'Unbenannter Trade', deletePlanConfirm: 'Diesen Plan löschen?',
+  noSearchResult: 'Keine Position passt zur Suche.', addToSide: '{{name}} zu dieser Seite hinzufügen', notes: 'Notizen', untitledTrade: 'Unbenannter Trade', deletePlanConfirm: 'Diesen Plan löschen?',
 
   reviewTitle: 'Prüfliste', reviewSubtitle: 'Counterfolio erfindet nie stillschweigend Eigentumsereignisse. Mehrdeutige Änderungen bleiben hier sichtbar.',
-  confidence: '{{value}}% Konfidenz', everythingReconciled: 'Alles abgestimmt', everythingReconciledText: 'Keine Inventarbewegungen oder fehlenden Kostendaten müssen geprüft werden.',
+  resolve: 'Bestätigen', ignore: 'Ignorieren', confidence: '{{value}}% Konfidenz', everythingReconciled: 'Alles abgestimmt', everythingReconciledText: 'Keine Inventarbewegungen oder fehlenden Kostendaten müssen geprüft werden.',
 
   settingsTitle: 'Einstellungen & Daten', settingsSubtitle: 'Alles bleibt auf diesem PC. Exporte und Backups enthalten niemals verschlüsselte Secrets.',
   experience: 'Bedienung', experienceHint: 'Sprache, Währung und Windows-Verhalten.', language: 'Sprache', currency: 'Währung', startWithWindows: 'Mit Windows starten',

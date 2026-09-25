@@ -22,7 +22,7 @@ const defaultSettings: AppSettings = {
   language: 'de', currency: 'EUR', startWithWindows: false,
   publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24,
   providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false,
-  pricingCursor: null, pricingBatchSize: 25
+  pricingBatchSize: 25
 };
 
 function Workspace() {

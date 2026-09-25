@@ -26,6 +26,15 @@ export function Label({ children, className, ...props }: HTMLAttributes<HTMLLabe
   return <label className={cn('text-xs font-medium text-slate-500', className)} {...props}>{children}</label>;
 }
 
+/**
+ * A labelled control. The label element wraps the control so the association is implicit — a
+ * sibling `<label>` with no `htmlFor` is announced by screen readers as an unlabelled input, and
+ * is unreachable by accessible name.
+ */
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <Label>{label}<div className="mt-2">{children}</div>{hint ? <p className="mt-1.5 text-[11px] leading-4 text-slate-600">{hint}</p> : null}</Label>;
+}
+
 export function Badge({ children, tone = 'neutral', className }: { children: ReactNode; tone?: 'neutral' | 'green' | 'amber' | 'red' | 'violet'; className?: string }) {
   const tones = { neutral: 'bg-white/[.06] text-slate-400', green: 'bg-emerald-400/10 text-emerald-300', amber: 'bg-amber-400/10 text-amber-300', red: 'bg-rose-400/10 text-rose-300', violet: 'bg-violet-400/10 text-violet-300' };
   return <span className={cn('inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[.08em]', tones[tone], className)}>{children}</span>;

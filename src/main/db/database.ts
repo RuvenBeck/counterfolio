@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { deterministicImportKey } from '@/core/reconciliation';
+import { inferCategory } from '@/core/category';
 import type {
   AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, ReconciliationIssue, SteamAccount, TradePlan
 } from '@/shared/types';
@@ -11,7 +12,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   language: 'de', currency: 'EUR', startWithWindows: false,
   publicSyncMinutes: 15, privateSyncMinutes: 60, priceSyncMinutes: 30, storageSyncHours: 24,
   providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false,
-  pricingCursor: null, pricingBatchSize: 25
+  pricingBatchSize: 25
 };
 
 const SCHEMA_VERSION = 2;
@@ -401,9 +402,12 @@ export class AppDatabase {
     const catalogId = this.upsertCatalog({ marketHashName: input.marketHashName, displayName: input.marketHashName, category: inferCategory(input.marketHashName) });
     const eventId = randomUUID(); const now = new Date().toISOString();
     const transaction = this.db.transaction(() => {
-      this.db.prepare(`INSERT OR IGNORE INTO ledger_events(id,account_id,type,source,source_key,occurred_at,amount_minor,currency,title,note,created_at)
+      const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO ledger_events(id,account_id,type,source,source_key,occurred_at,amount_minor,currency,title,note,created_at)
         VALUES(?,?,?,'manual',?,?,?,?,?,?,?)`).run(eventId, input.accountId, input.type, key, input.occurredAt, input.amountMinor, input.currency, input.marketHashName, input.note ?? null, now);
-      const insertedId = this.db.prepare('SELECT id FROM ledger_events WHERE source_key=?').get(key) as { id: string };
+      // A replayed source key must be a complete no-op. Without this guard the event was
+      // correctly ignored while a second transaction line was still appended, so a re-import
+      // doubled the position rows while the event count stayed flat.
+      if (insertEvent.changes === 0) return;
       let assetId: string | null = null;
       // Basis relieved by the event: for an acquisition that is the amount paid, for a sale
       // or transfer it is the cost basis of the holding that leaves the portfolio. Recording
@@ -422,7 +426,7 @@ export class AppDatabase {
         this.db.prepare(`UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,confidence=1 WHERE id=?`).run(input.amountMinor, input.amountMinor, assetId);
       }
       this.db.prepare(`INSERT INTO transaction_lines(id,event_id,asset_id,catalog_item_id,direction,quantity,cost_basis_minor,fair_value_minor,currency)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(randomUUID(), insertedId.id, assetId, catalogId, input.type === 'market_sale' ? 'out' : 'in', input.quantity, relievedBasis, input.amountMinor, input.currency);
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(randomUUID(), eventId, assetId, catalogId, input.type === 'market_sale' ? 'out' : 'in', input.quantity, relievedBasis, input.amountMinor, input.currency);
     });
     transaction();
   }
@@ -433,37 +437,40 @@ export class AppDatabase {
         quote.fxRate, quote.observedAt, quote.quality, JSON.stringify(quote.metadata ?? {}));
   }
   /**
-   * Catalog items that still need a price quote, most valuable holding first.
+   * Catalog items to price this cycle: never-quoted first (most valuable first), then whichever
+   * quoted items have gone longest without a refresh.
    *
-   * Previously this was `ORDER BY market_hash_name LIMIT 50`, and the providers sliced their
-   * request list to 50 as well, so every item past the fiftieth alphabet entry was silently
-   * valued at its cost basis. Ordering by inventory value means the expensive skins are priced
-   * in the first run and the cheap ones fill in over subsequent ones, which keeps each request
-   * small without ever leaving the valuable part of the portfolio unpriced.
-   *
-   * `afterMarketHashName` is the cursor: the caller persists it and the next run continues
-   * after the last item it priced, wrapping once the end is reached.
+   * The previous version was `ORDER BY market_hash_name LIMIT 50` and the providers sliced to 50
+   * as well, so every item past the fiftieth alphabet entry was valued at its cost basis
+   * forever. An earlier attempt paginated by a `market_hash_name` cursor while ordering by
+   * inventory value, which could not work: the two orderings disagree, so the cursor skipped
+   * items outright. Ranking by staleness needs no cursor at all and is self-balancing — the
+   * next cycle picks up whatever the current one did not cover, whatever the price movement.
    */
-  listCatalogForPricing(limit: number, afterMarketHashName?: string) {
+  listCatalogForPricing(limit: number) {
     return this.db.prepare(`
-      SELECT c.id, c.market_hash_name marketHashName,
-        COALESCE(SUM((SELECT l.price_minor FROM price_quotes l WHERE l.catalog_item_id=c.id AND l.currency=?
-          ORDER BY l.observed_at DESC LIMIT 1) * ai.quantity), 0) inventory_value,
-        COALESCE(SUM(ai.cost_basis_minor), 0) basis_minor
-      FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
-      WHERE (? IS NULL OR c.market_hash_name > ?)
-      GROUP BY c.id
-      ORDER BY inventory_value DESC, c.market_hash_name
-      LIMIT ?`).all(this.getSettings().currency, afterMarketHashName ?? null, afterMarketHashName ?? null, limit) as Array<{ id: string; marketHashName: string; inventory_value: number }>;
+      WITH valued AS (
+        SELECT c.id, c.market_hash_name marketHashName,
+          COALESCE(SUM((SELECT l.price_minor FROM price_quotes l WHERE l.catalog_item_id=c.id AND l.currency=?
+            ORDER BY l.observed_at DESC LIMIT 1) * ai.quantity), 0) inventory_value
+        FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
+        GROUP BY c.id
+      ),
+      freshest AS (
+        SELECT catalog_item_id, MAX(observed_at) last_quoted FROM price_quotes WHERE currency=? GROUP BY catalog_item_id
+      )
+      SELECT v.id, v.marketHashName, v.inventory_value
+      FROM valued v LEFT JOIN freshest f ON f.catalog_item_id=v.id
+      ORDER BY (f.last_quoted IS NULL) DESC, f.last_quoted ASC, v.inventory_value DESC, v.marketHashName ASC
+      LIMIT ?`).all(this.getSettings().currency, this.getSettings().currency, limit) as Array<{ id: string; marketHashName: string; inventory_value: number }>;
   }
 
-  /** Active catalog items after `afterMarketHashName` that still have no quote in `currency`. */
-  countCatalogNeedingPrice(currency: string, afterMarketHashName?: string) {
+  /** Active catalog items that still have no quote at all in `currency`. */
+  countCatalogNeedingPrice(currency: string) {
     const row = this.db.prepare(`SELECT COUNT(*) count FROM (
         SELECT DISTINCT c.id FROM catalog_items c JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
-        WHERE (? IS NULL OR c.market_hash_name > ?)
-          AND NOT EXISTS (SELECT 1 FROM price_quotes pq WHERE pq.catalog_item_id=c.id AND pq.currency=?))`)
-      .get(afterMarketHashName ?? null, afterMarketHashName ?? null, currency) as { count: number };
+        WHERE NOT EXISTS (SELECT 1 FROM price_quotes pq WHERE pq.catalog_item_id=c.id AND pq.currency=?))`)
+      .get(currency) as { count: number };
     return Number(row.count);
   }
 
@@ -615,13 +622,6 @@ export class AppDatabase {
   }
 }
 
-function inferCategory(name: string) {
-  if (/case|capsule|package/i.test(name)) return 'Container';
-  if (/sticker/i.test(name)) return 'Sticker';
-  if (/★|knife|karambit|bayonet/i.test(name)) return 'Knife';
-  if (/gloves/i.test(name)) return 'Gloves';
-  return 'Weapon';
-}
 
 /**
  * Steam's `tradable` flag arrives on every public sync but had nowhere to go: it was buried in
