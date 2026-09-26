@@ -45,10 +45,17 @@ export class SecretStore {
     writeFileSync(temporary, JSON.stringify(values), { encoding: 'utf8', mode: 0o600 });
     try {
       renameSync(temporary, this.path);
-    } catch {
-      // Windows can refuse a rename onto an existing file that something still holds open.
-      rmSync(this.path, { force: true });
-      renameSync(temporary, this.path);
+    } catch (error) {
+      // Windows can refuse a rename onto an existing file that something still holds open. Delete
+      // and retry — but never leave the temp file behind, and never lose the original: if the
+      // retry also fails the previous secrets are still on disk and the error propagates.
+      try {
+        rmSync(this.path, { force: true });
+        renameSync(temporary, this.path);
+      } catch (retryError) {
+        rmSync(temporary, { force: true });
+        throw retryError;
+      }
     }
   }
 

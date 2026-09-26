@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Boxes, Filter, Plus, Search } from 'lucide-react';
 import type { Holding, ManualLedgerInput, SteamAccount } from '@/shared/types';
 import { formatDate, formatMoney, pnlClass } from '../lib/format';
-import { Badge, Button, Card, EmptyState, Input, Field, Label, Select } from './ui';
+import { Badge, Button, Card, EmptyState, Field, Input, Select } from './ui';
 import { useToast } from './feedback';
 
 export function InventoryView({ holdings, accounts, currency, language, onAddManual }: {

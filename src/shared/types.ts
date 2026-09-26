@@ -43,6 +43,8 @@ export interface Holding {
   /** TOTAL acquisition cost of the whole holding, never the per-unit cost. Pair it with `currentValueMinor * quantity`. */
   costBasisMinor: number;
   fairValueAtAcquisitionMinor: number;
+  /** How `fairValueAtAcquisitionMinor` was derived: a historical quote, the current one, or the cost basis. */
+  fairValueQuality: PriceQuality;
   /** Price of a SINGLE unit, in minor units. Multiply by `quantity` before comparing against `costBasisMinor`. */
   currentValueMinor: number;
   currency: string;
@@ -83,6 +85,9 @@ export interface Portfolio {
   itemCount: number;
   priceProvider?: string;
 }
+
+/** What a caller supplies to create or update a portfolio. The id is optional: a new one is generated. */
+export type PortfolioInput = Omit<Portfolio, 'id' | 'valueMinor' | 'costBasisMinor' | 'itemCount'> & { id?: string };
 
 export interface PortfolioRule {
   field: 'account' | 'location' | 'category' | 'collection' | 'tag' | 'source' | 'acquiredAfter' | 'minValue';
@@ -181,7 +186,7 @@ export interface AppApi {
   listHoldings: () => Promise<Holding[]>;
   addManualEvent: (input: ManualLedgerInput) => Promise<void>;
   listPortfolios: () => Promise<Portfolio[]>;
-  savePortfolio: (portfolio: Omit<Portfolio, 'valueMinor' | 'costBasisMinor' | 'itemCount'>) => Promise<Portfolio>;
+  savePortfolio: (portfolio: PortfolioInput) => Promise<Portfolio>;
   deletePortfolio: (id: string) => Promise<void>;
   listTradePlans: () => Promise<TradePlan[]>;
   saveTradePlan: (plan: TradePlan) => Promise<TradePlan>;

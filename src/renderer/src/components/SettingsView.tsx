@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database, Download, FileJson, KeyRound, Languages, RotateCcw, Save, ShieldCheck, Timer, Trash2, Upload } from 'lucide-react';
-import type { AppSettings, ExportResult, ImportResult } from '@/shared/types';
+import type { AppSettings, ExportResult } from '@/shared/types';
 import { Badge, Button, Card, Field, Input, Label, Select } from './ui';
 import { useToast } from './feedback';
 import { useConfirm } from './ConfirmDialog';

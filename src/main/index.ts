@@ -81,7 +81,7 @@ app.whenReady().then(() => {
   const providers = new Map<string, PriceProvider>([
     ['steam', new SteamPriceProvider(fx)], ['csfloat', new CsfloatPriceProvider(secrets, fx)], ['priceempire', new PriceEmpireProvider(secrets, fx)]
   ]);
-  const sync = new SyncService(db, publicInventory, privateSteam, gameCoordinator, providers); const exports = new ExportService(db, databasePath, pendingRestorePath);
+  const sync = new SyncService(db, publicInventory, privateSteam, gameCoordinator, providers); const exports = new ExportService(db, pendingRestorePath);
   const scheduler = new Scheduler(db, sync); registerIpc({ db, sync, privateSteam, secrets, exports, scheduler }); scheduler.start();
   scheduler.runOnce();
   createWindow(); createTray();

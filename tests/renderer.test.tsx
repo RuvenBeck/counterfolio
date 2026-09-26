@@ -8,6 +8,8 @@ import { InventoryView } from '@/renderer/src/components/InventoryView';
 import { TradePlannerView } from '@/renderer/src/components/TradePlannerView';
 import { SettingsView } from '@/renderer/src/components/SettingsView';
 import { ReviewView } from '@/renderer/src/components/ReviewView';
+import { PortfoliosView } from '@/renderer/src/components/PortfoliosView';
+import { ErrorBoundary } from '@/renderer/src/components/ErrorBoundary';
 import { Button } from '@/renderer/src/components/ui';
 import i18n from '@/renderer/src/i18n';
 import type { AppSettings, Holding, SteamAccount, TradePlan } from '@/shared/types';
@@ -246,6 +248,52 @@ describe('ReviewView', () => {
   it('shows the all-clear state when nothing is open', () => {
     render(wrap(<ReviewView issues={[]} language="en" onResolve={vi.fn()} />));
     expect(screen.getByText('Everything reconciled')).toBeInTheDocument();
+  });
+});
+
+describe('errors reach the user', () => {
+  // The App-level `handle` wrapper used to catch every rejection, which made every view's own
+  // error path unreachable: a failed save still showed a green confirmation and a rejected
+  // addManualEvent silently reset the form.
+  it('keeps the form open and reports a failed portfolio creation', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error('UNIQUE constraint failed: portfolios.name'));
+    render(wrap(<PortfoliosView portfolios={[]} holdings={[holding()]} currency="EUR" language="en" onSave={onSave} onDelete={vi.fn()} />));
+    fireEvent.click(screen.getByText('New portfolio'));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Rifles' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('UNIQUE constraint failed: portfolios.name')).toBeInTheDocument();
+    // The typed name survives so the user can correct it rather than retype everything.
+    expect(screen.getByLabelText('Name')).toHaveValue('Rifles');
+  });
+
+  it('reports a failed trade plan save', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error('disk full'));
+    render(wrap(<TradePlannerView plans={[]} holdings={[]} currency="EUR" language="en" onSave={onSave} onDelete={vi.fn()} />));
+    fireEvent.click(screen.getByText('Save plan'));
+    expect(await screen.findByText('disk full')).toBeInTheDocument();
+  });
+
+  it('reports a failed settings save and keeps the edited values', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error('database is locked'));
+    render(wrap(<SettingsView settings={settings()} onSave={onSave} onRefresh={vi.fn()} />));
+    const field = await screen.findByLabelText(/Public inventory/);
+    fireEvent.change(field, { target: { value: '45' } });
+    fireEvent.click(screen.getAllByText('Save settings')[0]!);
+    expect(await screen.findByText('database is locked')).toBeInTheDocument();
+    // A failed save must not clear the edit, otherwise the next save writes the old value back.
+    expect(field).toHaveValue(45);
+  });
+});
+
+describe('ErrorBoundary', () => {
+  it('shows a recoverable screen instead of a blank window when a view throws', () => {
+    const Boom = () => { throw new Error('kaboom'); };
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(<ErrorBoundary><Boom /></ErrorBoundary>);
+    expect(screen.getByText(/unexpected error/i)).toBeInTheDocument();
+    expect(screen.getByText('kaboom')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    spy.mockRestore();
   });
 });
 

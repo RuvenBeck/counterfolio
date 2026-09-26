@@ -99,10 +99,30 @@ export class PriceEmpireProvider implements PriceProvider {
   async getHistoricalQuotes() { return []; }
 }
 
+/**
+ * Steam renders prices in the user's locale, so "1.234" is a thousand separator and "1,23" a
+ * decimal. Treating the last separator as the decimal point read "1.234" as EUR 1.23 — the same
+ * factor-of-1000 defect that was fixed in `parseLocalizedMoney`.
+ */
 function parsePrice(value: string) {
   const match = value.match(/[\d.,]+/); if (!match) return 0;
-  const raw = match[0]; const decimal = raw.lastIndexOf(',') > raw.lastIndexOf('.') ? ',' : '.';
-  const normalized = raw.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
-  return Math.round(Number(normalized) * 100) || 0;
+  const raw = match[0];
+  const dots = (raw.match(/\./g) ?? []).length;
+  const commas = (raw.match(/,/g) ?? []).length;
+  let normalized: string;
+  if (dots && commas) {
+    const decimal = raw.lastIndexOf('.') > raw.lastIndexOf(',') ? '.' : ',';
+    normalized = raw.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
+  } else {
+    const separator = dots ? '.' : ',';
+    const count = dots + commas;
+    // A decimal separator can only appear once, so repeats are always digit grouping.
+    normalized = count === 0 ? raw
+      : count > 1 ? raw.replace(/[.,]/g, '')
+        : raw.length - raw.lastIndexOf(separator) - 1 === 3 ? raw.replace(/[.,]/g, '')
+          : raw.replace(separator === ',' ? /\./g : /,/g, '').replace(separator, '.');
+  }
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) || 0 : 0;
 }
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

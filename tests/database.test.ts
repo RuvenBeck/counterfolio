@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppDatabase } from '@/main/db/database';
+import { SCHEMA_VERSION } from '@/main/db/schema';
 import { cleanupTempDirs, hoursAgo, quote, seedHolding, tempDatabase, WATCH_ID } from './helpers';
 
 afterEach(cleanupTempDirs);
@@ -43,14 +44,14 @@ describe('accounts and settings', () => {
   it('migrates an existing version 1 database forward', () => {
     const db = tempDatabase();
     db.close();
-    // Rebuild at v1 by dropping the v2-only index, then reopening must run the v2 step.
+    // Rewind to v1 and reopen: the remaining migration steps must run and converge.
     const reopened = tempDatabase();
     reopened.db.exec('DROP INDEX IF EXISTS idx_valuation_time');
     reopened.db.pragma('user_version = 1');
     reopened.close();
 
     const migrated = tempDatabase();
-    expect(migrated.db.pragma('user_version', { simple: true })).toBe(2);
+    expect(migrated.db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     // Two storage units sharing a display name used to collide on UNIQUE(account_id, type, name).
     const account = migrated.addAccount({ steamId: WATCH_ID, displayName: 'Test', kind: 'watch' });
     migrated.ensureStorageLocation(account.id, 'steam-1', 'Chest');
@@ -298,7 +299,6 @@ describe('pricing worklist', () => {
     const db = tempDatabase();
     const account = db.addAccount({ steamId: WATCH_ID, displayName: 'Test', kind: 'watch' });
     const cheap = db.upsertCatalog({ marketHashName: 'Cheap Item', displayName: 'Cheap Item', category: 'Weapon' });
-    const rich = db.upsertCatalog({ marketHashName: 'Rich Item', displayName: 'Rich Item', category: 'Weapon' });
     const mid = db.upsertCatalog({ marketHashName: 'Mid Item', displayName: 'Mid Item', category: 'Weapon' });
     seedHolding(db, { name: 'Cheap Item', accountId: account.id, steamAssetId: 'a' });
     seedHolding(db, { name: 'Rich Item', accountId: account.id, steamAssetId: 'b' });
@@ -342,7 +342,6 @@ describe('pricing worklist', () => {
     const account = db.addAccount({ steamId: WATCH_ID, displayName: 'Test', kind: 'watch' });
     const stale = db.upsertCatalog({ marketHashName: 'Stale Item', displayName: 'Stale Item', category: 'Weapon' });
     const fresh = db.upsertCatalog({ marketHashName: 'Fresh Item', displayName: 'Fresh Item', category: 'Weapon' });
-    const never = db.upsertCatalog({ marketHashName: 'Never Quoted', displayName: 'Never Quoted', category: 'Weapon' });
     seedHolding(db, { name: 'Stale Item', accountId: account.id, steamAssetId: 'a' });
     seedHolding(db, { name: 'Fresh Item', accountId: account.id, steamAssetId: 'b' });
     seedHolding(db, { name: 'Never Quoted', accountId: account.id, steamAssetId: 'c' });
@@ -396,7 +395,7 @@ describe('instance type', () => {
     expect(db.db).toBeInstanceOf(Object);
     expect(String(db.db.pragma('journal_mode', { simple: true })).toLowerCase()).toBe('wal');
     expect(db.db.pragma('foreign_keys', { simple: true })).toBe(1);
-    expect(db.db.pragma('user_version', { simple: true })).toBe(2);
+    expect(db.db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     db.close();
   });
 });

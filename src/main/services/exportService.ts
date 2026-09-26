@@ -9,7 +9,7 @@ import type { AppDatabase } from '@/main/db/database';
 import type { ManualLedgerInput } from '@/shared/types';
 
 export class ExportService {
-  constructor(private readonly db: AppDatabase, private readonly databasePath: string, private readonly pendingRestorePath: string) {}
+  constructor(private readonly db: AppDatabase, private readonly pendingRestorePath: string) {}
 
   async exportXlsx() {
     const selection = await dialog.showSaveDialog({ title: 'Export Counterfolio workbook', defaultPath: `counterfolio-${dateStamp()}.xlsx`, filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }] });
@@ -82,9 +82,9 @@ export class ExportService {
     if (selection.canceled || !selection.filePaths[0]) return { imported: 0, issues: 0, canceled: true };
     const file = selection.filePaths[0]; let rows: Record<string, unknown>[] = [];
     if (extname(file).toLowerCase() === '.csv') rows = Papa.parse<Record<string, unknown>>(readFileSync(file, 'utf8'), { header: true, skipEmptyLines: true }).data;
-    else { const workbook = new ExcelJS.Workbook(); await workbook.xlsx.readFile(file); const sheet = workbook.getWorksheet('Transactions') ?? workbook.worksheets[0]; if (!sheet) return { imported: 0, issues: 1, canceled: false };
+    else { const workbook = new ExcelJS.Workbook(); await workbook.xlsx.readFile(file); const sheet = workbook.getWorksheet('Transactions') ?? workbook.worksheets[0]; if (!sheet) return { imported: 0, issues: 1, canceled: false, problems: ['The workbook contains no worksheets'] };
       const headers = (sheet.getRow(1).values as unknown[]).slice(1).map(String); sheet.eachRow((row, index) => { if (index === 1) return; const values = (row.values as unknown[]).slice(1); rows.push(Object.fromEntries(headers.map((header, cell) => [header, values[cell]]))); }); }
-    const accounts = this.db.listAccounts(); let imported = 0; let issues = 0; const problems: string[] = [];
+    const accounts = this.db.listAccounts(); let imported = 0; let issues = 0; let duplicates = 0; const problems: string[] = [];
     for (const [index, row] of rows.entries()) {
       try {
         // Match the account explicitly. The `?? accounts[0]` fallback silently filed every
@@ -109,10 +109,15 @@ export class ExportService {
         const input: ManualLedgerInput = { accountId: account!.id, type: String(row.type ?? row.Type ?? 'manual') as ManualLedgerInput['type'],
           marketHashName: String(row.marketHashName ?? row.Item ?? row.title ?? row.Title ?? 'Imported item'), quantity,
           occurredAt: new Date(parsedDate).toISOString(),
-          amountMinor: Math.round(amount * 100), currency: String(row.currency ?? row.Currency ?? this.db.getSettings().currency).toUpperCase(), note: 'Imported from file' };
-        // Deterministic key: re-importing the same file is a no-op instead of a full duplicate.
-        this.db.addManualEvent(input, `import:${deterministicImportKey('ledger-row', [file, index, account!.id, input.type, input.marketHashName, input.occurredAt, input.amountMinor])}`);
-        imported += 1;
+          amountMinor: Math.round(amount * 100), currency: String(row.currency ?? row.Currency ?? this.db.getSettings().currency).toUpperCase(),
+          note: String(row.note ?? row.Note ?? 'Imported from file') };
+        // Prefer the exported source key. It is the row's own identity, so re-importing a
+        // Counterfolio export is a no-op instead of duplicating every event a second time. The
+        // hashed fallback only applies to spreadsheets this app did not produce.
+        const exportedKey = String(row.source_key ?? row.sourceKey ?? '').trim();
+        const key = exportedKey || `import:${deterministicImportKey('ledger-row', [account!.id, input.type, input.marketHashName, input.occurredAt, input.amountMinor])}`;
+        if (this.db.addManualEvent(input, key)) imported += 1;
+        else { duplicates += 1; problems.push(`Row ${index + 1}: already present, skipped`); }
       } catch (error) {
         issues += 1;
         problems.push(`Row ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);

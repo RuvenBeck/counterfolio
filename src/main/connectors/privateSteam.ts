@@ -4,7 +4,7 @@ import { EAuthTokenPlatformType, LoginSession } from 'steam-session';
 import type { SecretStore } from '@/main/security/secretStore';
 import type { SteamAccount } from '@/shared/types';
 
-type PendingLogin = { session: LoginSession; authenticated?: { steamId: string; refreshToken: string; cookies: string[] } };
+type PendingLogin = { session: LoginSession; authenticated?: { steamId: string; refreshToken: string; cookies: string[] }; failed?: boolean };
 
 export interface PrivateHistoryEvent {
   sourceKey: string; type: 'market_purchase' | 'market_sale' | 'trade' | 'drop' | 'case_opening' | 'trade_up';
@@ -19,8 +19,15 @@ export class PrivateSteamConnector {
     const session = new LoginSession(EAuthTokenPlatformType.SteamClient, { machineId: true, machineFriendlyName: 'Counterfolio' });
     const sessionId = randomUUID(); const record: PendingLogin = { session }; this.pending.set(sessionId, record);
     session.on('authenticated', async () => {
-      const cookies = await session.getWebCookies();
-      record.authenticated = { steamId: session.steamID!.getSteamID64(), refreshToken: session.refreshToken!, cookies };
+      try {
+        const steamId = session.steamID?.getSteamID64();
+        const refreshToken = session.refreshToken;
+        // Authenticated without a usable identity cannot be stored, and must not be reported as
+        // a completed login: the non-null assertions used to throw inside this listener, where
+        // nothing catches, turning into an unhandled rejection with no visible outcome.
+        if (!steamId || !refreshToken) { record.failed = true; return; }
+        record.authenticated = { steamId, refreshToken, cookies: await session.getWebCookies() };
+      } catch { record.failed = true; }
     });
     const start = await session.startWithQR();
     return { sessionId, qrUrl: start.qrChallengeUrl };
@@ -29,6 +36,7 @@ export class PrivateSteamConnector {
   async pollQrLogin(sessionId: string): Promise<{ status: 'pending' | 'approved' | 'expired'; auth?: PendingLogin['authenticated'] }> {
     const record = this.pending.get(sessionId);
     if (!record) return { status: 'expired' };
+    if (record.failed) { this.pending.delete(sessionId); return { status: 'expired' }; }
     if (!record.authenticated) return { status: 'pending' };
     this.pending.delete(sessionId);
     this.secrets.set(`steam:${record.authenticated.steamId}:refresh`, record.authenticated.refreshToken);
@@ -37,6 +45,9 @@ export class PrivateSteamConnector {
   }
 
   hasSession(account: SteamAccount) { return this.secrets.has(`steam:${account.steamId}:refresh`); }
+
+  /** Drops a login the user abandoned. Without this every cancelled QR code leaks a session. */
+  cancelQrLogin(sessionId: string) { this.pending.delete(sessionId); }
 
   async fetchMarketHistory(account: SteamAccount, maxPages = 20): Promise<{ events: PrivateHistoryEvent[]; skipped: number; truncated: boolean }> {
     const cookies = this.readCookies(account); const events: PrivateHistoryEvent[] = []; let skipped = 0; let truncated = false;

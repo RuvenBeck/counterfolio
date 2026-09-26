@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, ReconciliationIssue, SteamAccount, TradePlan } from '@/shared/types';
+import type { AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, PortfolioInput, ReconciliationIssue, SteamAccount, TradePlan } from '@/shared/types';
 import { AppShell, type ViewId } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { InventoryView } from './components/InventoryView';
@@ -12,6 +12,7 @@ import { SettingsView } from './components/SettingsView';
 import { ToastProvider, useToast } from './components/feedback';
 import { ConfirmProvider } from './components/ConfirmDialog';
 import { Spinner } from './components/ui';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 const emptyDashboard: DashboardData = {
   currency: 'EUR', totalValueMinor: 0, costBasisMinor: 0, unrealizedPnlMinor: 0, realizedPnlMinor: 0, realizedUnpricedCount: 0,
@@ -84,30 +85,32 @@ function Workspace() {
     } catch (cause) { toast.push('error', t('export'), cause instanceof Error ? cause.message : String(cause)); }
   };
 
-  /** Runs an IPC call, surfaces any failure as a toast, and refreshes when the call changed data. */
-  const handle = <A extends unknown[]>(label: string, action: (...args: A) => Promise<unknown>, refreshAfter = true) =>
-    async (...args: A) => {
-      try { await action(...args); } catch (cause) { toast.push('error', label, cause instanceof Error ? cause.message : String(cause)); }
-      if (refreshAfter) await refresh();
-    };
+  /**
+   * Runs an IPC call and refreshes when the call changed data. It deliberately does NOT catch.
+   * Every view already owns an error surface — a toast, an inline message, or keeping a form open
+   * — and swallowing here made those unreachable: a failed save still showed a green
+   * confirmation, and a rejected `addManualEvent` silently reset the form.
+   */
+  const handle = <A extends unknown[]>(action: (...args: A) => Promise<unknown>, refreshAfter = true) =>
+    async (...args: A) => { await action(...args); if (refreshAfter) await refresh(); };
 
   const content = active === 'dashboard' ? <DashboardView data={dashboard} holdings={holdings} language={settings.language} />
     : active === 'inventory' ? <InventoryView holdings={holdings} accounts={accounts} currency={settings.currency} language={settings.language}
-        onAddManual={handle<[ManualLedgerInput]>(t('manualAcquisition'), (input) => window.counterfolio.addManualEvent(input))} />
+        onAddManual={handle<[ManualLedgerInput]>((input) => window.counterfolio.addManualEvent(input))} />
     : active === 'accounts' ? <AccountsView accounts={accounts} currency={settings.currency} language={settings.language}
-        onAddWatch={handle<[string, string | undefined]>(t('addWatch'), (steamId, name) => window.counterfolio.addWatchAccount(steamId, name))}
-        onRemove={handle<[string]>(t('removeConfirm'), (id) => window.counterfolio.removeAccount(id))}
-        onSync={handle<[string]>(t('sync'), (id) => window.counterfolio.syncAccount(id))}
+        onAddWatch={handle<[string, string | undefined]>((steamId, name) => window.counterfolio.addWatchAccount(steamId, name))}
+        onRemove={handle<[string]>((id) => window.counterfolio.removeAccount(id))}
+        onSync={handle<[string]>((id) => window.counterfolio.syncAccount(id))}
         onConnected={refresh} />
     : active === 'portfolios' ? <PortfoliosView portfolios={portfolios} holdings={holdings} currency={settings.currency} language={settings.language}
-        onSave={handle<[Omit<Portfolio, 'valueMinor' | 'costBasisMinor' | 'itemCount'>]>(t('newPortfolio'), (portfolio) => window.counterfolio.savePortfolio(portfolio))}
-        onDelete={handle<[string]>(t('delete'), (id) => window.counterfolio.deletePortfolio(id))} />
+        onSave={handle<[PortfolioInput]>((portfolio) => window.counterfolio.savePortfolio(portfolio))}
+        onDelete={handle<[string]>((id) => window.counterfolio.deletePortfolio(id))} />
     : active === 'planner' ? <TradePlannerView plans={plans} holdings={holdings} currency={settings.currency} language={settings.language}
-        onSave={handle<[TradePlan]>(t('savePlan'), (plan) => window.counterfolio.saveTradePlan(plan), false)}
-        onDelete={handle<[string]>(t('delete'), (id) => window.counterfolio.deleteTradePlan(id))} />
+        onSave={handle<[TradePlan]>((plan) => window.counterfolio.saveTradePlan(plan))}
+        onDelete={handle<[string]>((id) => window.counterfolio.deleteTradePlan(id))} />
     : active === 'review' ? <ReviewView issues={issues} language={settings.language}
-        onResolve={handle<[string, 'resolved' | 'ignored']>(t('reviewTitle'), (id, status) => window.counterfolio.resolveIssue(id, status))} />
-    : <SettingsView settings={settings} onSave={handle<[AppSettings]>(t('saveSettings'), (value) => window.counterfolio.updateSettings(value), false)} onRefresh={refresh} />;
+        onResolve={handle<[string, 'resolved' | 'ignored']>((id, status) => window.counterfolio.resolveIssue(id, status))} />
+    : <SettingsView settings={settings} onSave={handle<[AppSettings]>((value) => window.counterfolio.updateSettings(value))} onRefresh={refresh} />;
 
   return <AppShell active={active} onNavigate={setActive} onSync={() => void syncAll()} syncing={syncing} issueCount={dashboard.issuesCount} onExport={() => void exportXlsx()}>
     {loading ? <Spinner label={t('loading')} /> : content}
@@ -115,5 +118,7 @@ function Workspace() {
 }
 
 export function App() {
-  return <ConfirmProvider><ToastProvider><Workspace /></ToastProvider></ConfirmProvider>;
+  // The boundary sits outside the providers so a crash in any view still leaves a recoverable
+  // screen with the error, rather than an empty window.
+  return <ErrorBoundary><ConfirmProvider><ToastProvider><Workspace /></ToastProvider></ConfirmProvider></ErrorBoundary>;
 }

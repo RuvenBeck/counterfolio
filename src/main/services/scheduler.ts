@@ -24,7 +24,7 @@ export class Scheduler {
     this.timers.push(setInterval(() => void this.sync.syncPrivateAndStorage(), settings.storageSyncHours * 3_600_000));
   }
 
-  stop() { for (const timer of this.timers) clearInterval(timer); this.timers = []; }
+  stop() { for (const timer of this.timers) clearTimeout(timer); this.timers = []; }
   restart() { this.start(); }
 
   /**
@@ -32,7 +32,15 @@ export class Scheduler {
    * first priceSyncMinutes interval elapsed, which read as a broken app.
    */
   runOnce() {
-    setTimeout(() => { void this.syncPublicAccounts(); void this.sync.syncPrices().catch(() => undefined); }, 2_000);
+    // Registered with the rest so `stop()` can cancel it. It used to be a bare setTimeout, so
+    // quitting inside the first two seconds left it firing against a closed database and threw
+    // "The database connection is not open" as an unhandled rejection on every quick launch.
+    const timer = setTimeout(() => {
+      this.timers = this.timers.filter((entry) => entry !== timer);
+      void this.syncPublicAccounts();
+      void this.sync.syncPrices().catch(() => undefined);
+    }, 2_000);
+    this.timers.push(timer);
   }
 
   private async syncPublicAccounts() {

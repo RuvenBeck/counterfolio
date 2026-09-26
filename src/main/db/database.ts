@@ -2,10 +2,12 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { deterministicImportKey } from '@/core/reconciliation';
 import { inferCategory } from '@/core/category';
+import { selectAcquisitionQuote } from '@/core/pricing';
+import { money } from '@/core/money';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_VERSION } from '@/main/db/schema';
 import type {
-  AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, ReconciliationIssue, SteamAccount, TradePlan
+  AppSettings, DashboardData, Holding, ManualLedgerInput, Portfolio, PortfolioInput, ReconciliationIssue, SteamAccount, TradePlan
 } from '@/shared/types';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -14,114 +16,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   providerPriority: ['steam', 'csfloat', 'priceempire'], privateConnectorAcknowledged: false,
   pricingBatchSize: 25
 };
-
-const SCHEMA_VERSION = 2;
-
-const SCHEMA_V1 = `
-  CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
-  CREATE TABLE steam_accounts (
-    id TEXT PRIMARY KEY, steam_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('own','watch')),
-    avatar_url TEXT, private_connector_enabled INTEGER NOT NULL DEFAULT 0, last_sync_at TEXT, status TEXT NOT NULL DEFAULT 'idle',
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE catalog_items (
-    id TEXT PRIMARY KEY, market_hash_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
-    collection_name TEXT, rarity TEXT, icon_url TEXT, metadata_json TEXT NOT NULL DEFAULT '{}'
-  );
-  CREATE TABLE storage_locations (
-    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
-    steam_asset_id TEXT, name TEXT NOT NULL, UNIQUE(account_id, type, name)
-  );
-  CREATE TABLE asset_instances (
-    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
-    catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id), steam_asset_id TEXT, class_id TEXT, instance_id TEXT,
-    location_id TEXT REFERENCES storage_locations(id), quantity INTEGER NOT NULL DEFAULT 1, float_value REAL, paint_seed INTEGER,
-    stickers_json TEXT NOT NULL DEFAULT '[]', charms_json TEXT NOT NULL DEFAULT '[]', tradable_after TEXT,
-    status TEXT NOT NULL DEFAULT 'active', missing_count INTEGER NOT NULL DEFAULT 0, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
-    acquired_at TEXT, acquisition_source TEXT NOT NULL DEFAULT 'unknown', cost_basis_minor INTEGER NOT NULL DEFAULT 0,
-    cost_currency TEXT NOT NULL DEFAULT 'EUR', acquisition_fair_value_minor INTEGER NOT NULL DEFAULT 0,
-    fair_value_currency TEXT NOT NULL DEFAULT 'EUR', confidence REAL NOT NULL DEFAULT 0.5, tags_json TEXT NOT NULL DEFAULT '[]',
-    provider_payload_json TEXT NOT NULL DEFAULT '{}', UNIQUE(account_id, steam_asset_id)
-  );
-  CREATE TABLE holding_lots (
-    id TEXT PRIMARY KEY, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE, quantity INTEGER NOT NULL,
-    remaining_quantity INTEGER NOT NULL, unit_cost_minor INTEGER NOT NULL, currency TEXT NOT NULL, acquired_at TEXT NOT NULL
-  );
-  CREATE TABLE inventory_snapshots (
-    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE,
-    observed_at TEXT NOT NULL, asset_count INTEGER NOT NULL, payload_hash TEXT NOT NULL, source TEXT NOT NULL,
-    UNIQUE(account_id, payload_hash)
-  );
-  CREATE TABLE ledger_events (
-    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE SET NULL, type TEXT NOT NULL,
-    source TEXT NOT NULL, source_key TEXT NOT NULL UNIQUE, occurred_at TEXT NOT NULL, amount_minor INTEGER NOT NULL DEFAULT 0,
-    currency TEXT NOT NULL DEFAULT 'EUR', title TEXT NOT NULL, note TEXT, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
-  );
-  CREATE TABLE transaction_lines (
-    id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES ledger_events(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id),
-    catalog_item_id TEXT REFERENCES catalog_items(id), direction TEXT NOT NULL, quantity INTEGER NOT NULL, cost_basis_minor INTEGER NOT NULL DEFAULT 0,
-    fair_value_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'EUR'
-  );
-  CREATE TABLE price_quotes (
-    id TEXT PRIMARY KEY, catalog_item_id TEXT NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE, provider TEXT NOT NULL,
-    price_minor INTEGER NOT NULL, currency TEXT NOT NULL, original_price_minor INTEGER NOT NULL, original_currency TEXT NOT NULL,
-    fx_rate REAL NOT NULL DEFAULT 1, observed_at TEXT NOT NULL, quality TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
-    UNIQUE(catalog_item_id, provider, observed_at)
-  );
-  CREATE TABLE valuation_snapshots (
-    id TEXT PRIMARY KEY, portfolio_id TEXT, observed_at TEXT NOT NULL, value_minor INTEGER NOT NULL, deposits_minor INTEGER NOT NULL DEFAULT 0,
-    pnl_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL
-  );
-  CREATE TABLE portfolios (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '#8b5cf6',
-    rules_json TEXT NOT NULL DEFAULT '[]', manual_asset_ids_json TEXT NOT NULL DEFAULT '[]', price_provider TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  );
-  CREATE TABLE trade_plans (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, plan_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  );
-  CREATE TABLE alerts (
-    id TEXT PRIMARY KEY, type TEXT NOT NULL, target_id TEXT, threshold_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-    last_triggered_at TEXT, created_at TEXT NOT NULL
-  );
-  CREATE TABLE sync_runs (
-    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, source TEXT NOT NULL, status TEXT NOT NULL,
-    started_at TEXT NOT NULL, completed_at TEXT, added INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
-    missing INTEGER NOT NULL DEFAULT 0, error TEXT
-  );
-  CREATE TABLE reconciliation_issues (
-    id TEXT PRIMARY KEY, account_id TEXT REFERENCES steam_accounts(id) ON DELETE CASCADE, asset_id TEXT REFERENCES asset_instances(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, resolved_at TEXT
-  );
-  CREATE INDEX idx_assets_active ON asset_instances(account_id, status);
-  CREATE INDEX idx_quotes_catalog_time ON price_quotes(catalog_item_id, observed_at DESC);
-  CREATE INDEX idx_ledger_time ON ledger_events(occurred_at DESC);
-  CREATE INDEX idx_issues_status ON reconciliation_issues(status, created_at DESC);
-`;
-
-/**
- * v2 corrects the storage_locations uniqueness key. It was UNIQUE(account_id, type, name)
- * while `ensureStorageLocation` looks rows up by steam_asset_id, so two distinct storage units
- * that happened to share a display name collided on the name constraint and the insert threw.
- * Inventory rows have no steam asset id, so they get their name as a stand-in key.
- *
- * It also adds the indexes the aggregation queries were missing: `dashboard()` sorts the whole
- * valuation series on every call, and the realized-P&L sum filters ledger events by type and
- * currency.
- */
-const SCHEMA_V2 = `
-  CREATE TABLE storage_locations_v2 (
-    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES steam_accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
-    steam_asset_id TEXT, name TEXT NOT NULL, UNIQUE(account_id, type, steam_asset_id)
-  );
-  INSERT INTO storage_locations_v2(id,account_id,type,steam_asset_id,name)
-    SELECT id,account_id,type,COALESCE(steam_asset_id,name),name FROM storage_locations;
-  DROP TABLE storage_locations;
-  ALTER TABLE storage_locations_v2 RENAME TO storage_locations;
-  CREATE INDEX idx_locations_account ON storage_locations(account_id, type);
-  CREATE INDEX idx_valuation_time ON valuation_snapshots(observed_at);
-  CREATE INDEX idx_ledger_type_currency ON ledger_events(type, currency);
-`;
 
 export class AppDatabase {
   readonly db: Database.Database;
@@ -137,27 +31,58 @@ export class AppDatabase {
   close() { this.db.close(); }
 
   /**
-   * Versioned, transactional schema migrations. Everything below runs inside one transaction
-   * and the version bump commits with it: previously the DDL was a bare `db.exec` and
-   * `PRAGMA user_version = 1` was its *last* statement, so a failure halfway through left a
-   * half-built schema at version 0 and every later launch died on "table settings already
-   * exists" — the app could never start again without hand-editing the database file.
+   * Versioned, transactional schema migrations. The version bump commits with the DDL, so a
+   * failure part-way cannot leave a half-built schema behind.
+   *
+   * Foreign keys are switched off for the duration, and that is load-bearing. `PRAGMA
+   * foreign_keys` is a no-op inside a transaction, so the toggle has to sit outside the one
+   * below; and it has to be off at all, because migration 2 rebuilds `storage_locations` with a
+   * corrected uniqueness key. Dropping a parent table while foreign keys are enabled makes
+   * SQLite run an implicit DELETE, which fails with "FOREIGN KEY constraint failed" the moment
+   * any `asset_instances` row points at a location. That is not hypothetical — it is what a real
+   * v1 database with holdings looks like, and it stopped the app from starting at all.
    */
   private migrate() {
     const version = this.db.pragma('user_version', { simple: true }) as number;
     if (version >= SCHEMA_VERSION) return;
-    const run = this.db.transaction(() => {
-      if (version < 1) this.db.exec(SCHEMA_V1);
-      if (version < 2) this.db.exec(SCHEMA_V2);
-      this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
-    });
-    run();
+    this.db.pragma('foreign_keys = OFF');
+    try {
+      const run = this.db.transaction(() => {
+        if (version < 1) this.db.exec(SCHEMA_V1);
+        if (version < 2) this.db.exec(SCHEMA_V2);
+        if (version < 3) this.db.exec(SCHEMA_V3);
+        this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      });
+      run();
+      // Prove the rebuild orphaned nothing before declaring the new version live.
+      const violations = this.db.pragma('foreign_key_check') as unknown[];
+      if (violations.length) throw new Error(`Migration left ${violations.length} foreign key violations; database stays at version ${version}`);
+    } finally {
+      this.db.pragma('foreign_keys = ON');
+    }
     if (version < 1) this.setSettings(DEFAULT_SETTINGS);
   }
 
+  /**
+   * Stored settings are validated on read, not just on write. A hand-edited or older database
+   * could otherwise carry e.g. a currency that is not a valid ISO code all the way into
+   * `Intl.NumberFormat`, which throws and — with no error boundary — left a blank window.
+   */
   getSettings(): AppSettings {
     const row = this.db.prepare("SELECT value_json FROM settings WHERE key = 'app'").get() as { value_json: string } | undefined;
-    return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.value_json) : {}) };
+    if (!row) return { ...DEFAULT_SETTINGS };
+    let parsed: Partial<AppSettings>;
+    try { parsed = JSON.parse(row.value_json) as Partial<AppSettings>; } catch { return { ...DEFAULT_SETTINGS }; }
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_SETTINGS };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (!/^[A-Z]{3}$/.test(String(merged.currency).toUpperCase())) merged.currency = DEFAULT_SETTINGS.currency;
+    if (merged.language !== 'de' && merged.language !== 'en') merged.language = DEFAULT_SETTINGS.language;
+    for (const key of ['publicSyncMinutes', 'privateSyncMinutes', 'priceSyncMinutes', 'storageSyncHours'] as const) {
+      if (!Number.isFinite(merged[key])) merged[key] = DEFAULT_SETTINGS[key];
+    }
+    if (!Number.isInteger(merged.pricingBatchSize)) merged.pricingBatchSize = DEFAULT_SETTINGS.pricingBatchSize;
+    if (!Array.isArray(merged.providerPriority)) merged.providerPriority = [...DEFAULT_SETTINGS.providerPriority];
+    return merged;
   }
 
   setSettings(settings: AppSettings) {
@@ -381,7 +306,8 @@ export class AppDatabase {
       floatValue: row.float_value == null ? undefined : Number(row.float_value),
       paintSeed: row.paint_seed == null ? undefined : Number(row.paint_seed), tradableAfter: row.tradable_after ? String(row.tradable_after) : undefined,
       acquiredAt: row.acquired_at ? String(row.acquired_at) : undefined, acquisitionSource: String(row.acquisition_source), costBasisMinor: Number(row.cost_basis_minor),
-      fairValueAtAcquisitionMinor: Number(row.acquisition_fair_value_minor), currentValueMinor: Number(row.price_minor ?? row.acquisition_fair_value_minor ?? row.cost_basis_minor),
+      fairValueAtAcquisitionMinor: Number(row.acquisition_fair_value_minor), fairValueQuality: (row.acquisition_fair_value_quality as Holding['fairValueQuality']) ?? 'manual',
+      currentValueMinor: Number(row.price_minor ?? row.acquisition_fair_value_minor ?? row.cost_basis_minor),
       currency, priceProvider: row.provider ? String(row.provider) : undefined, priceQuality: row.quality as Holding['priceQuality'],
       status: row.status as Holding['status'], tags: JSON.parse(String(row.tags_json))
     }));
@@ -397,10 +323,15 @@ export class AppDatabase {
    * rather than random: a random key turns re-importing the same spreadsheet into a duplicate
    * of every transaction.
    */
-  addManualEvent(input: ManualLedgerInput, sourceKey?: string) {
-    const key = sourceKey ?? `manual:${deterministicImportKey('manual-event', [input.accountId, input.type, input.marketHashName, input.occurredAt, input.amountMinor])}`;
+  addManualEvent(input: ManualLedgerInput, sourceKey?: string): boolean {
+    // An explicit key is the idempotency contract the importer relies on. Without one the entry
+    // is a distinct user action and gets a unique key: deriving one from the fields made two
+    // deliberate but identical acquisitions in the same minute collapse into one, with no error.
+    const key = sourceKey ?? `manual:${randomUUID()}`;
     const catalogId = this.upsertCatalog({ marketHashName: input.marketHashName, displayName: input.marketHashName, category: inferCategory(input.marketHashName) });
     const eventId = randomUUID(); const now = new Date().toISOString();
+    // Reported back so the importer can count a replayed row as skipped instead of imported.
+    let inserted = false;
     const transaction = this.db.transaction(() => {
       const insertEvent = this.db.prepare(`INSERT OR IGNORE INTO ledger_events(id,account_id,type,source,source_key,occurred_at,amount_minor,currency,title,note,created_at)
         VALUES(?,?,?,'manual',?,?,?,?,?,?,?)`).run(eventId, input.accountId, input.type, key, input.occurredAt, input.amountMinor, input.currency, input.marketHashName, input.note ?? null, now);
@@ -423,12 +354,36 @@ export class AppDatabase {
       } else {
         assetId = this.insertAsset(input.accountId, catalogId, { steamAssetId: `manual-${randomUUID()}`, classId: '', instanceId: '', quantity: input.quantity,
           acquiredAt: input.occurredAt, acquisitionSource: input.type });
-        this.db.prepare(`UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,confidence=1 WHERE id=?`).run(input.amountMinor, input.amountMinor, assetId);
+        // Cost basis is what was paid; acquisition fair value is what the market said at the time.
+        // They differ whenever a purchase was not made at the going rate, and keeping them apart
+        // is the whole point of storing both.
+        const fair = this.acquisitionQuote(catalogId, input.occurredAt, input.currency, input.amountMinor);
+        // `money()` is the integer-minor-unit guard; it returns a Money object, so bind its
+        // numeric part rather than the wrapper.
+        const costMinor = money(input.amountMinor, input.currency).minor;
+        this.db.prepare(`UPDATE asset_instances SET cost_basis_minor=?,acquisition_fair_value_minor=?,acquisition_fair_value_quality=?,confidence=1 WHERE id=?`)
+          .run(costMinor, fair.minor, fair.quality, assetId);
       }
       this.db.prepare(`INSERT INTO transaction_lines(id,event_id,asset_id,catalog_item_id,direction,quantity,cost_basis_minor,fair_value_minor,currency)
         VALUES(?,?,?,?,?,?,?,?,?)`).run(randomUUID(), eventId, assetId, catalogId, input.type === 'market_sale' ? 'out' : 'in', input.quantity, relievedBasis, input.amountMinor, input.currency);
+      inserted = true;
     });
     transaction();
+    return inserted;
+  }
+
+  /**
+   * The price that applied when a holding was acquired, used to seed
+   * `acquisition_fair_value_minor`. Without it the field just mirrored the cost basis, so the
+   * export column and the "separate cost basis and acquisition fair value" claim were fiction,
+   * and the `historical` price quality was unreachable.
+   */
+  private acquisitionQuote(catalogId: string, acquiredAt: string, currency: string, fallbackMinor: number) {
+    const rows = this.db.prepare(`SELECT provider,price_minor,currency,original_price_minor,original_currency,fx_rate,observed_at,quality
+      FROM price_quotes WHERE catalog_item_id=? AND currency=? ORDER BY observed_at ASC LIMIT 400`).all(catalogId, currency) as unknown as Parameters<typeof selectAcquisitionQuote>[0];
+    if (!rows.length) return { minor: fallbackMinor, quality: 'manual' as const };
+    const selected = selectAcquisitionQuote(rows as never, acquiredAt, { marketHashName: '', provider: '', priceMinor: fallbackMinor, currency, originalPriceMinor: fallbackMinor, originalCurrency: currency, fxRate: 1, observedAt: acquiredAt, quality: 'live' });
+    return { minor: selected?.priceMinor ?? fallbackMinor, quality: selected?.quality ?? ('estimated-current-fallback' as const) };
   }
 
   insertPriceQuote(catalogId: string, quote: { provider: string; priceMinor: number; currency: string; originalPriceMinor: number; originalCurrency: string; fxRate: number; observedAt: string; quality: string; metadata?: unknown }) {
@@ -497,18 +452,23 @@ export class AppDatabase {
     const rows = this.db.prepare(`
       WITH priority AS (SELECT value provider, CAST(key AS INTEGER) rank FROM json_each(?)),
       pick AS (
-        SELECT pq.catalog_item_id, pq.price_minor,
+        SELECT pq.catalog_item_id, pq.provider, pq.price_minor,
           ROW_NUMBER() OVER (PARTITION BY pq.catalog_item_id
             ORDER BY COALESCE((SELECT rank FROM priority WHERE priority.provider = pq.provider), 999), pq.observed_at DESC) rn
         FROM price_quotes pq WHERE pq.currency=?
       ),
-      current_price AS (SELECT catalog_item_id, price_minor FROM pick WHERE rn=1),
-      prior_price AS (
-        SELECT catalog_item_id, price_minor, ROW_NUMBER() OVER (PARTITION BY catalog_item_id ORDER BY observed_at DESC) rn
+      current_price AS (SELECT catalog_item_id, provider, price_minor FROM pick WHERE rn=1),
+      prior_per_provider AS (
+        SELECT catalog_item_id, provider, price_minor,
+          ROW_NUMBER() OVER (PARTITION BY catalog_item_id, provider ORDER BY observed_at DESC) rn
         FROM price_quotes WHERE currency=? AND observed_at<=?
       )
+      -- The prior quote is taken from the same provider as the current one. Ranking the prior
+      -- side by recency alone compared, say, a CSFloat quote today against a Steam quote from
+      -- before the window, and that provider spread surfaced as a 24h "move".
       SELECT c.display_name name, cp.price_minor current_price, pp.price_minor prior_price
-      FROM current_price cp JOIN prior_price pp ON pp.catalog_item_id=cp.catalog_item_id AND pp.rn=1
+      FROM current_price cp
+      JOIN prior_per_provider pp ON pp.catalog_item_id=cp.catalog_item_id AND pp.provider=cp.provider AND pp.rn=1
       JOIN catalog_items c ON c.id=cp.catalog_item_id
       WHERE pp.price_minor>0`).all(JSON.stringify(settings.providerPriority), settings.currency, settings.currency, since) as Array<{ name: string; current_price: number; prior_price: number }>;
     return rows
@@ -529,7 +489,7 @@ export class AppDatabase {
         priceProvider: row.price_provider ? String(row.price_provider) : undefined };
     });
   }
-  savePortfolio(input: Omit<Portfolio, 'valueMinor' | 'costBasisMinor' | 'itemCount'>) {
+  savePortfolio(input: PortfolioInput) {
     const id = input.id || randomUUID(); const now = new Date().toISOString();
     this.db.prepare(`INSERT INTO portfolios(id,name,description,color,rules_json,manual_asset_ids_json,price_provider,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,color=excluded.color,

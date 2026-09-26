@@ -17,6 +17,7 @@ export class SyncService {
     if (this.running.has(accountId)) throw new Error('This account is already syncing');
     const account = this.db.getAccount(accountId); if (!account) throw new Error('Account not found');
     this.running.add(accountId); this.db.setAccountSyncState(accountId, 'syncing'); const warnings: string[] = [];
+    const startedAt = new Date().toISOString();
     try {
       const snapshot = await this.publicInventory.fetch(account.steamId);
       const incoming = snapshot.assets;
@@ -56,9 +57,27 @@ export class SyncService {
         try { await this.syncStorageUnits(accountId); } catch (error) { warnings.push(error instanceof Error ? error.message : String(error)); }
       }
       const completedAt = new Date().toISOString(); this.db.setAccountSyncState(accountId, warnings.length ? 'warning' : 'ok', completedAt);
+      this.recordRun(accountId, 'ok', diff.added.length, diff.updated.length, diff.missing.length, startedAt, completedAt);
       return { accountId, added: diff.added.length, updated: diff.updated.length, missing: diff.missing.length, total: incoming.length, completedAt, warnings };
-    } catch (error) { this.db.setAccountSyncState(accountId, 'error'); throw error; }
+    } catch (error) {
+      this.db.setAccountSyncState(accountId, 'error');
+      this.recordRun(accountId, 'error', 0, 0, 0, startedAt, new Date().toISOString(), error instanceof Error ? error.message : String(error));
+      throw error;
+    }
     finally { this.running.delete(accountId); }
+  }
+
+  /**
+   * Writes the sync_runs row. The table existed since schema v1 and was never read or written,
+   * so a failed sync left no trace beyond the account badge; with a history you can see when a
+   * rate limit or an expired session started, which is usually the first thing to diagnose.
+   */
+  private recordRun(accountId: string, status: string, added: number, updated: number, missing: number, startedAt: string, completedAt: string, error?: string) {
+    try {
+      this.db.db.prepare(`INSERT INTO sync_runs(id,account_id,source,status,started_at,completed_at,added,updated,missing,error)
+        VALUES(?,?,'steam-public',?,?,?,?,?,?,?)`)
+        .run(randomUUID(), accountId, status, startedAt, completedAt, added, updated, missing, error ?? null);
+    } catch { /* history must never break a sync */ }
   }
 
   async syncStorageUnits(accountId: string) {

@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BriefcaseBusiness, Plus, Trash2 } from 'lucide-react';
-import type { Holding, Portfolio } from '@/shared/types';
+import type { Holding, Portfolio, PortfolioInput } from '@/shared/types';
 import { formatMoney, pnlClass } from '../lib/format';
-import { Badge, Button, Card, EmptyState, Input, Field, Label, Select } from './ui';
+import { Badge, Button, Card, EmptyState, Field, Input, Select } from './ui';
 import { useToast } from './feedback';
 import { useConfirm } from './ConfirmDialog';
 
 export function PortfoliosView({ portfolios, holdings, currency, language, onSave, onDelete }: {
   portfolios: Portfolio[]; holdings: Holding[]; currency: string; language: string;
-  onSave: (portfolio: Omit<Portfolio, 'valueMinor' | 'costBasisMinor' | 'itemCount'>) => Promise<void>;
+  onSave: (portfolio: PortfolioInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
   const { t } = useTranslation(); const toast = useToast(); const confirm = useConfirm();
