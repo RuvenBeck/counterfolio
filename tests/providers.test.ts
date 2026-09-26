@@ -40,6 +40,16 @@ describe('SteamPriceProvider', () => {
     expect(quotes[0]).toMatchObject({ provider: 'steam', originalCurrency: 'EUR', quality: 'live' });
   });
 
+  it('parses the space thousands separator Steam actually sends', async () => {
+    // Live response for a Karambit: "1 579,20€". The old pattern stopped at the space and read
+    // EUR 1579.20 as EUR 1.00 — the single most damaging parsing bug in the price path.
+    for (const raw of ['1 579,20€', '1 579,20€', '1 579,20€', '12 345,67€', '1 234 567,89€']) {
+      globalThis.fetch = vi.fn(async () => jsonResponse({ success: true, lowest_price: raw })) as typeof fetch;
+      const [quote] = await withoutThrottle(() => new SteamPriceProvider(fixedFx()).getCurrentQuotes({ marketHashNames: ['x'], currency: 'EUR' }));
+      expect(quote!.priceMinor, raw).toBe(Math.round(Number(raw.replace(/[^0-9,.]/g, '').replace(',', '.')) * 100));
+    }
+  });
+
   it('parses a European price into minor units', async () => {
     globalThis.fetch = vi.fn(async () => jsonResponse({ success: true, lowest_price: '€1.234,56' })) as typeof fetch;
     const [quote] = await withoutThrottle(() => new SteamPriceProvider(fixedFx()).getCurrentQuotes({ marketHashNames: ['x'], currency: 'EUR' }));

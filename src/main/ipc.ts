@@ -63,6 +63,7 @@ export function registerIpc(deps: { db: AppDatabase; sync: SyncService; privateS
   ipcMain.handle(IPC.syncAccount, (_, id: string) => sync.syncAccount(z.string().uuid().parse(id)));
   ipcMain.handle(IPC.syncPrices, () => sync.syncPrices());
   ipcMain.handle(IPC.syncPrivate, () => sync.syncPrivateAndStorage());
+  ipcMain.handle(IPC.fetchIcons, () => sync.fetchMissingIcons());
   ipcMain.handle(IPC.beginQr, () => privateSteam.beginQrLogin());
   ipcMain.handle(IPC.pollQr, async (_, sessionId: string) => {
     const result = await privateSteam.pollQrLogin(z.string().uuid().parse(sessionId));

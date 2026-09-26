@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PublicInventoryConnector, inferCategory } from '@/main/connectors/publicInventory';
+import { SteamItemImageResolver } from '@/main/connectors/steamItemImage';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
@@ -160,5 +161,31 @@ describe('inferCategory', () => {
       expect(db.listPortfolios()[0]!.itemCount).toBe(1);
       expect(inferCategory('★ Broken Fang Gloves')).toBe('Gloves');
     } finally { cleanupTempDirs(); }
+  });
+});
+
+describe('SteamItemImageResolver', () => {
+  const page = (body: string, status = 200) => ({ ok: status < 400, status, text: async () => body }) as Response;
+
+  it('extracts the icon hash from the escaped JSON in the market page', async () => {
+    // Verified live: the listing page embeds the item description with a 170-character icon_url,
+    // and the image URL built from it serves HTTP 200 image/png.
+    globalThis.fetch = vi.fn(async () => page('{"icon_url\\":\\"abc123\\",\\"icon_url_large\\":\\"\\"}')) as typeof fetch;
+    expect(await new SteamItemImageResolver().fetchIconUrl('AK-47 | Redline (Field-Tested)')).toBe('abc123');
+  });
+
+  it('builds the image URL the renderer requests', () => {
+    expect(SteamItemImageResolver.imageUrl('abc123')).toBe('https://community.fastly.steamstatic.com/economy/image/abc123/256fx256f');
+    expect(SteamItemImageResolver.imageUrl('abc123', 128)).toContain('/128fx128f');
+  });
+
+  it('returns undefined when the item has no market listing', async () => {
+    globalThis.fetch = vi.fn(async () => page('<html>no such item</html>')) as typeof fetch;
+    expect(await new SteamItemImageResolver().fetchIconUrl('Not A Real Item')).toBeUndefined();
+  });
+
+  it('surfaces a failed page load instead of caching a bad value', async () => {
+    globalThis.fetch = vi.fn(async () => page('', 429)) as typeof fetch;
+    await expect(new SteamItemImageResolver().fetchIconUrl('AK-47 | Redline')).rejects.toThrow(/429/);
   });
 });

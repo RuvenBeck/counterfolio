@@ -179,6 +179,8 @@ export interface AppApi {
   syncAccount: (id: string) => Promise<SyncResult>;
   /** Prices one batch of the inventory, most valuable items first. */
   syncPrices: () => Promise<{ requested: number; priced: number; warnings: string[] }>;
+  /** Fills missing item images from the public Steam market page. Keyless, but one page read per item. */
+  fetchIcons: () => Promise<{ requested: number; resolved: number; remaining: number; warnings: string[] }>;
   /** Private market/inventory history and storage units for every connected own account. */
   syncPrivateAndStorage: () => Promise<string[]>;
   beginQrLogin: () => Promise<{ sessionId: string; qrUrl: string }>;

@@ -87,6 +87,26 @@ The database keeps local UUIDs as durable identities. Steam asset IDs are provid
 
 Schema changes go through `SCHEMA_V1` / `SCHEMA_V2` in `src/main/db/database.ts` and run inside a transaction with the version bump, so a failure part-way cannot leave a half-built database.
 
+## Prices without an API key
+
+The Steam Community Market `priceoverview` endpoint needs **no key** and is the default provider,
+verified live: it returns current prices for ordinary items, containers and stickers alike. CSFloat
+and PriceEmpire are optional add-ons that are faster and may quote a better order book, but nothing
+is required to price a portfolio — leaving both keys empty costs nothing but coverage.
+
+Prices are fetched in batches ranked by staleness, so the whole inventory is covered over a few
+cycles rather than a fixed first page.
+
+## Item images
+
+Steam's `icon_url` normally arrives with the inventory description, but that endpoint requires a
+session. For items that have no image yet, Counterfolio can read the public market listing page,
+which still carries the hash — **no key required**. The page is ~4.5 MB per item, so this runs only
+when you press **Settings → Fetch missing images**, one item at a time, and every result is cached,
+so an item is fetched at most once. Nothing here circumvents authentication, a CAPTCHA or a rate
+limit; the page is public. Items with no market listing, such as manually entered ones, stay
+imageless by design.
+
 ## Provider configuration
 
 Steam Community Market is the default provider. CSFloat and PriceEmpire are optional bring-your-own-key providers configured from Settings. The order in Settings decides which provider wins when several quote the same item. API keys never enter SQLite or exported files.

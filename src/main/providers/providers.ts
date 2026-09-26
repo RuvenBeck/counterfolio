@@ -105,8 +105,11 @@ export class PriceEmpireProvider implements PriceProvider {
  * factor-of-1000 defect that was fixed in `parseLocalizedMoney`.
  */
 function parsePrice(value: string) {
-  const match = value.match(/[\d.,]+/); if (!match) return 0;
-  const raw = match[0];
+  // Steam's own priceoverview response for a Karambit was "1 579,20€" — a space as the
+  // thousands separator. Matching only digits, dots and commas stopped at the space and read
+  // EUR 1579.20 as EUR 1.00.
+  const match = value.match(/[\d.,\s  ]+/); if (!match) return 0;
+  const raw = match[0].replace(/[\s  ]/g, '');
   const dots = (raw.match(/\./g) ?? []).length;
   const commas = (raw.match(/,/g) ?? []).length;
   let normalized: string;

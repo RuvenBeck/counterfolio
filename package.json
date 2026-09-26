@@ -1,6 +1,6 @@
 {
   "name": "cs2-inventory-tracker",
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "description": "Local-first open-source CS2 inventory tracker and read-only trading suite",
   "author": "Counterfolio contributors",
   "license": "GPL-3.0-only",

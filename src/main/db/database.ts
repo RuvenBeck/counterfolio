@@ -420,6 +420,25 @@ export class AppDatabase {
       LIMIT ?`).all(this.getSettings().currency, this.getSettings().currency, limit) as Array<{ id: string; marketHashName: string; inventory_value: number }>;
   }
 
+  /** Catalog items that still have no image, most valuable first. */
+  listCatalogMissingIcons(limit: number) {
+    return this.db.prepare(`
+      SELECT c.id, c.market_hash_name marketHashName,
+        COALESCE(SUM(ai.quantity), 0) quantity
+      FROM catalog_items c LEFT JOIN asset_instances ai ON ai.catalog_item_id=c.id AND ai.status='active'
+      WHERE c.icon_url IS NULL
+      GROUP BY c.id ORDER BY quantity DESC, c.market_hash_name LIMIT ?`).all(limit) as Array<{ id: string; marketHashName: string; quantity: number }>;
+  }
+
+  setCatalogIcon(catalogId: string, iconUrl: string) {
+    this.db.prepare('UPDATE catalog_items SET icon_url=? WHERE id=?').run(iconUrl, catalogId);
+  }
+
+  countCatalogMissingIcons() {
+    const row = this.db.prepare("SELECT COUNT(*) count FROM catalog_items WHERE icon_url IS NULL").get() as { count: number };
+    return Number(row.count);
+  }
+
   /** Active catalog items that still have no quote at all in `currency`. */
   countCatalogNeedingPrice(currency: string) {
     const row = this.db.prepare(`SELECT COUNT(*) count FROM (

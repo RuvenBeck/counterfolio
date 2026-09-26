@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Database, Download, FileJson, KeyRound, Languages, RotateCcw, Save, ShieldCheck, Timer, Trash2, Upload } from 'lucide-react';
+import { Database, Download, FileJson, Image as ImageIcon, KeyRound, Languages, RotateCcw, Save, ShieldCheck, Timer, Trash2, Upload } from 'lucide-react';
 import type { AppSettings, ExportResult } from '@/shared/types';
 import { Badge, Button, Card, Field, Input, Label, Select } from './ui';
 import { useToast } from './feedback';
@@ -18,6 +18,7 @@ export function SettingsView({ settings, onSave, onRefresh }: { settings: AppSet
   const [csfloat, setCsfloat] = useState(''); const [priceEmpire, setPriceEmpire] = useState('');
   const [stored, setStored] = useState<{ csfloat: boolean; priceempire: boolean }>({ csfloat: false, priceempire: false });
   const [dirty, setDirty] = useState(false);
+  const [fetching, setFetching] = useState(false);
 
   const refreshSecretState = useCallback(async () => {
     const [hasCsfloat, hasPriceEmpire] = await Promise.all([window.counterfolio.hasSecret('csfloat'), window.counterfolio.hasSecret('priceempire')]);
@@ -65,6 +66,18 @@ export function SettingsView({ settings, onSave, onRefresh }: { settings: AppSet
     for (const problem of result.problems.slice(0, 3)) details.push(problem);
     toast.push(result.issues ? 'error' : 'success', t('imported', { count: result.imported }), details.join(' · '));
     await onRefresh();
+  };
+
+  const fetchIcons = async () => {
+    setFetching(true);
+    try {
+      const result = await window.counterfolio.fetchIcons();
+      if (result.warnings.length) toast.push('error', t('fetchImages'), result.warnings.slice(0, 2).join(' · '));
+      else toast.push('success', t('imagesResolved', { count: result.resolved }),
+        result.remaining ? t('imagesMissing', { count: result.remaining }) : undefined);
+      await onRefresh();
+    } catch (error) { toast.push('error', t('fetchImages'), error instanceof Error ? error.message : String(error)); }
+    finally { setFetching(false); }
   };
 
   const guard = (label: string, action: () => Promise<unknown>) => async () => {
@@ -130,6 +143,15 @@ export function SettingsView({ settings, onSave, onRefresh }: { settings: AppSet
           if (result.error) { toast.push('error', t('restoreInvalid'), result.error); return; }
           if (!result.canceled) toast.push('info', t('restoreStaged'), result.path);
         })}><RotateCcw className="size-4" />{t('restoreBackup')}</Button>
+      </div>
+    </Card>
+
+    <Card className="p-5">
+      <div className="flex items-center justify-between gap-4">
+        <SectionTitle icon={<ImageIcon className="size-5 text-violet-300" />} title={t('itemImages')} hint={t('itemImagesHint')} />
+        <Button variant="secondary" loading={fetching} onClick={() => void fetchIcons()}>
+          <ImageIcon className="size-4" />{t('fetchImages')}
+        </Button>
       </div>
     </Card>
 

@@ -6,6 +6,7 @@ import type { PrivateSteamConnector } from '@/main/connectors/privateSteam';
 import type { PriceProvider } from '@/core/pricing';
 import type { SyncResult } from '@/shared/types';
 import type { GameCoordinatorConnector } from '@/main/connectors/gameCoordinator';
+import { SteamItemImageResolver } from '@/main/connectors/steamItemImage';
 
 export class SyncService {
   private running = new Set<string>();
@@ -143,6 +144,27 @@ export class SyncService {
     if (outstanding) warnings.push(`${outstanding} items still waiting for a price quote`);
     this.db.createSnapshot();
     return { requested: catalog.length, priced, warnings };
+  }
+
+  /**
+   * Fills in missing item images. Deliberately user-triggered rather than scheduled: each item
+   * costs one ~4.5 MB page read, so running this on a background cycle would hammer Steam for
+   * a cosmetic field. Every result is cached, so an item is only ever fetched once.
+   */
+  async fetchMissingIcons(maxItems = 10, delayMs = 1200) {
+    const resolver = new SteamItemImageResolver();
+    const pending = this.db.listCatalogMissingIcons(maxItems);
+    const warnings: string[] = [];
+    let resolved = 0;
+    for (const [index, item] of pending.entries()) {
+      if (index > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      try {
+        const iconUrl = await resolver.fetchIconUrl(item.marketHashName);
+        if (iconUrl) { this.db.setCatalogIcon(item.id, iconUrl); resolved += 1; }
+        else warnings.push(`No market listing found for "${item.marketHashName}"`);
+      } catch (error) { warnings.push(`${item.marketHashName}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    return { requested: pending.length, resolved, remaining: this.db.countCatalogMissingIcons(), warnings };
   }
 
   /** Price refresh for every own account; watch accounts are priced as part of the global batch. */
