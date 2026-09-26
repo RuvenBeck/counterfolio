@@ -18,7 +18,7 @@ interface Harness {
   sync: SyncService;
   account: SteamAccount;
   publicInventory: { fetch: (steamId: string) => Promise<{ assets: ConnectorAsset[]; warnings: string[] }> };
-  privateSteam: { hasSession: () => boolean; fetchMarketHistory: () => Promise<unknown>; fetchInventoryHistory: () => Promise<unknown> };
+  privateSteam: { hasSession: () => boolean; sessionCookie: () => string | undefined; fetchMarketHistory: () => Promise<unknown>; fetchInventoryHistory: () => Promise<unknown> };
   gameCoordinator: { fetchStorageUnits: () => Promise<never[]> };
   prices: Map<string, PriceProvider>;
 }
@@ -28,6 +28,7 @@ function harness(db: AppDatabase, initial: ConnectorAsset[] = []): Harness {
   const publicInventory = { fetch: vi.fn(async () => ({ assets: snapshot, warnings: [] as string[] })) };
   const privateSteam = {
     hasSession: vi.fn(() => false),
+    sessionCookie: vi.fn(() => 'steamLoginSecure=test; sessionid=test'),
     fetchMarketHistory: vi.fn(async () => ({ events: [], skipped: 0, truncated: false })),
     fetchInventoryHistory: vi.fn(async () => ({ events: [], skipped: 0 }))
   };

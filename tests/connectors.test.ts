@@ -47,6 +47,32 @@ describe('PublicInventoryConnector pagination', () => {
 });
 
 describe('PublicInventoryConnector error handling', () => {
+  it('explains that a watch account cannot be read any more', async () => {
+    // Verified against live Steam: the endpoint answers 401 without a session, even for a public
+    // profile. A watch account has no session to offer, so the message has to name the way out
+    // instead of surfacing a bare status code.
+    globalThis.fetch = vi.fn(async () => json(null, 401)) as typeof fetch;
+    await expect(new PublicInventoryConnector().fetch('1')).rejects.toThrow(/QR login/);
+  });
+
+  it('sends the stored session when one is available', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => page([asset('1')]));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await new PublicInventoryConnector().fetch('1', 'steamLoginSecure=abc; sessionid=xyz');
+    const init = fetchMock.mock.calls[0]![1] as { headers: Record<string, string> } | undefined;
+    expect(init?.headers.Cookie).toBe('steamLoginSecure=abc; sessionid=xyz');
+  });
+
+  it('tells the user to reconnect when the stored session is rejected', async () => {
+    globalThis.fetch = vi.fn(async () => json(null, 401)) as typeof fetch;
+    await expect(new PublicInventoryConnector().fetch('1', 'stale=1')).rejects.toThrow(/QR login/);
+  });
+
+  it('rejects a null body instead of dereferencing it', async () => {
+    globalThis.fetch = vi.fn(async () => json(null, 200)) as typeof fetch;
+    await expect(new PublicInventoryConnector().fetch('1')).rejects.toThrow(/unreadable/);
+  });
+
   it('distinguishes private, rate-limited and failed inventories', async () => {
     const connector = new PublicInventoryConnector();
     globalThis.fetch = vi.fn(async () => json({}, 403)) as typeof fetch;

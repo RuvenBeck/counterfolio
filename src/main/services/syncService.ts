@@ -19,7 +19,8 @@ export class SyncService {
     this.running.add(accountId); this.db.setAccountSyncState(accountId, 'syncing'); const warnings: string[] = [];
     const startedAt = new Date().toISOString();
     try {
-      const snapshot = await this.publicInventory.fetch(account.steamId);
+      // A stored session is required: Steam answers the inventory endpoint with 401 without one.
+      const snapshot = await this.publicInventory.fetch(account.steamId, this.privateSteam.sessionCookie(account));
       const incoming = snapshot.assets;
       warnings.push(...snapshot.warnings);
       const stored = this.db.listRawAssets(accountId).map((row) => ({

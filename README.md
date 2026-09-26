@@ -9,7 +9,7 @@ Counterfolio is a local-first, open-source CS2 inventory tracker and read-only t
 ## Features
 
 - Windows desktop app with encrypted local secrets, SQLite/WAL, tray mode, and no telemetry.
-- Public watch accounts by SteamID64 and own accounts through Steam QR login.
+- Own accounts through Steam QR login. The session authenticates every inventory read (see Known limitations).
 - Paginated CS2 inventory sync with two-snapshot departure confirmation and a review queue.
 - Experimental read-only Steam market/inventory history and Storage Unit connector.
 - Steam, CSFloat, and PriceEmpire price providers with source, age, currency, FX, and quality attached to every quote.
@@ -95,6 +95,16 @@ Each pricing cycle asks for one batch (`Settings → Items per price batch`, def
 
 ## Known limitations
 
+- **Watch accounts added by SteamID64 can no longer be read.** Verified against live Steam on
+  2026-09-25: the `steamcommunity.com/inventory` endpoint answers `401` to unauthenticated
+  requests even for profiles whose inventory is public, while other Steam endpoints still respond
+  normally. There is no unauthenticated alternative. An account added via QR login has a session
+  and works; a watch account does not. Watch-account sync fails with an explicit message saying so
+  rather than a bare status code.
+- **The private connectors are unverified against a live account.** Storage Units, market history
+  and inventory history depend on undocumented Steam behaviour, and this project has only been
+  exercised against fixture HTML — never with a real signed-in session. Treat them as
+  experimental; the CS2 Game Coordinator path in particular may fail against a current client.
 - Steam's public inventory response carries no float or wear value, so those columns are only filled
   for items discovered through the Game Coordinator storage connector.
 - Price history is recorded as it arrives, so the 24h/7d change and the movers list stay empty until

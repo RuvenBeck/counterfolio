@@ -83,6 +83,13 @@ export class PrivateSteamConnector {
     return parseInventoryHistory(await response.text());
   }
 
+  /** The raw Cookie header for this account, or undefined when no session is stored. */
+  sessionCookie(account: SteamAccount) {
+    const value = this.secrets.get(`steam:${account.steamId}:cookies`);
+    if (!value) return undefined;
+    try { return (JSON.parse(value) as string[]).join('; '); } catch { return undefined; }
+  }
+
   private readCookies(account: SteamAccount) {
     const value = this.secrets.get(`steam:${account.steamId}:cookies`);
     if (!value) throw new Error('Private Steam session is missing or expired');

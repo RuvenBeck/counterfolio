@@ -17,7 +17,16 @@ export class PublicInventoryConnector {
   readonly id = 'steam-public-inventory';
   static readonly maxPages = 20;
 
-  async fetch(steamId: string): Promise<{ assets: ConnectorAsset[]; warnings: string[] }> {
+  /**
+   * `cookie` is the signed-in session, when there is one.
+   *
+   * Steam now answers the inventory endpoint with `401` for unauthenticated requests, even for
+   * profiles whose inventory is public — verified against live public profiles, while control
+   * requests to other Steam endpoints still return normally. Sending only a User-Agent therefore
+   * fails for *every* account. With a QR-login session the request is authenticated and works;
+   * a watch account added by SteamID64 has no session to offer and cannot be read any more.
+   */
+  async fetch(steamId: string, cookie?: string): Promise<{ assets: ConnectorAsset[]; warnings: string[] }> {
     const allAssets: SteamAsset[] = []; const descriptions = new Map<string, SteamDescription>();
     const warnings: string[] = [];
     let startAssetId: string | undefined;
@@ -25,11 +34,19 @@ export class PublicInventoryConnector {
       const url = new URL(`https://steamcommunity.com/inventory/${steamId}/730/2`);
       url.searchParams.set('l', 'english'); url.searchParams.set('count', '2000');
       if (startAssetId) url.searchParams.set('start_assetid', startAssetId);
-      const response = await fetch(url, { headers: { 'User-Agent': 'Counterfolio/0.1 (+local read-only inventory tracker)' }, signal: AbortSignal.timeout(30_000) });
-      if (response.status === 403) throw new Error('Steam inventory is private or unavailable');
+      const headers: Record<string, string> = { 'User-Agent': 'Counterfolio/0.1 (+local read-only inventory tracker)' };
+      if (cookie) headers.Cookie = cookie;
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+      if (response.status === 403) throw new Error('Steam reports this inventory as private or unavailable');
       if (response.status === 429) throw new Error('Steam rate limit reached; sync will retry later');
+      if (response.status === 401) {
+        throw new Error(cookie
+          ? 'Steam rejected the stored session for this account. Reconnect with the QR login.'
+          : 'Steam now requires a signed-in session for the inventory endpoint, so a watch account added by SteamID64 can no longer be read. Connect your own account with the QR login instead.');
+      }
       if (!response.ok) throw new Error(`Steam inventory request failed (${response.status})`);
-      const body = await response.json() as { success: number; assets?: SteamAsset[]; descriptions?: SteamDescription[]; more_items?: number; last_assetid?: string };
+      const body = await response.json() as { success: number; assets?: SteamAsset[]; descriptions?: SteamDescription[]; more_items?: number; last_assetid?: string } | null;
+      if (!body || typeof body !== 'object') throw new Error('Steam returned an unreadable inventory response');
       if (!body.success) throw new Error('Steam returned an unsuccessful inventory response');
       const pageAssets = body.assets ?? [];
       allAssets.push(...pageAssets);
